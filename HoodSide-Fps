@@ -1,0 +1,346 @@
+--// HoodSide FPS Booster (Single Button + Real-Time FPS UI)
+--// Non-blocking chunked optimization with 0.5s light/effect cleanup
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ป้องกันการสร้าง UI ซ้ำ
+if playerGui:FindFirstChild("HoodSideFPS_UI") then
+	playerGui.HoodSideFPS_UI:Destroy()
+end
+
+--// สร้าง UI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "HoodSideFPS_UI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 250, 0, 132)
+mainFrame.Position = UDim2.new(0.02, 0, 0.35, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+mainFrame.BackgroundTransparency = 0.12
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 14)
+mainCorner.Parent = mainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(85, 95, 120)
+mainStroke.Thickness = 1.2
+mainStroke.Transparency = 0.45
+mainStroke.Parent = mainFrame
+
+local gradient = Instance.new("UIGradient")
+gradient.Color = ColorSequence.new{
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 32, 42)),
+	ColorSequenceKeypoint.new(1, ColorSequenceKeypoint.new(0, Color3.fromRGB(15, 17, 22)).Value)
+}
+gradient.Rotation = 135
+gradient.Parent = mainFrame
+
+-- ส่วนหัวและตัวบอก FPS
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(0.58, 0, 0, 26)
+titleLabel.Position = UDim2.new(0, 14, 0, 10)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "HOODSIDE FPS"
+titleLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
+titleLabel.TextSize = 14
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = mainFrame
+
+local fpsBadge = Instance.new("Frame")
+fpsBadge.Size = UDim2.new(0, 82, 0, 26)
+fpsBadge.Position = UDim2.new(1, -96, 0, 10)
+fpsBadge.BackgroundColor3 = Color3.fromRGB(28, 42, 36)
+fpsBadge.BorderSizePixel = 0
+fpsBadge.Parent = mainFrame
+
+local badgeCorner = Instance.new("UICorner")
+badgeCorner.CornerRadius = UDim.new(0, 8)
+badgeCorner.Parent = fpsBadge
+
+local fpsLabel = Instance.new("TextLabel")
+fpsLabel.Size = UDim2.new(1, 0, 1, 0)
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.Text = "FPS: --"
+fpsLabel.TextColor3 = Color3.fromRGB(80, 250, 140)
+fpsLabel.TextSize = 13
+fpsLabel.Font = Enum.Font.GothamBold
+fpsLabel.Parent = fpsBadge
+
+-- ข้อความสถานะการทำงานแบบค่อยๆ โหลด
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -28, 0, 20)
+statusLabel.Position = UDim2.new(0, 14, 0, 40)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "พร้อมใช้งาน (ไม่หน่วง/ค่อยๆ โหลด)"
+statusLabel.TextColor3 = Color3.fromRGB(165, 175, 195)
+statusLabel.TextSize = 11
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = mainFrame
+
+-- ปุ่มฟังก์ชันเดียว
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "BoostButton"
+toggleBtn.Size = UDim2.new(1, -28, 0, 44)
+toggleBtn.Position = UDim2.new(0, 14, 0, 70)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(58, 120, 245)
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Text = "เปิดโหมดลดกราฟิก (FPS BOOST)"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.TextSize = 13
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.AutoButtonColor = false
+toggleBtn.Parent = mainFrame
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 10)
+btnCorner.Parent = toggleBtn
+
+--// ตัวแปรควบคุมสถานะ
+local isBoostActive = false
+local boostRunId = 0
+local lastLightingClean = 0
+
+local GRAY_COLOR = Color3.fromRGB(140, 140, 140)
+local FOLIAGE_KEYWORDS = {
+	"leaf", "leaves", "bush", "foliage", "plant", "hedge", "shrub", "vine", "grass"
+}
+local LIGHT_EFFECT_CLASSES = {
+	"PointLight", "SpotLight", "SurfaceLight",
+	"ParticleEmitter", "Trail", "Beam", "Fire", "Smoke", "Sparkles",
+	"BloomEffect", "SunRaysEffect", "DepthOfFieldEffect", "ColorCorrectionEffect"
+}
+
+-- นับ FPS แบบเรียลไทม์
+local frameCount = 0
+local elapsedTime = 0
+RunService.RenderStepped:Connect(function(dt)
+	frameCount += 1
+	elapsedTime += dt
+	if elapsedTime >= 0.25 then
+		local currentFps = math.round(frameCount / elapsedTime)
+		fpsLabel.Text = "FPS: " .. tostring(currentFps)
+
+		if currentFps >= 60 then
+			fpsLabel.TextColor3 = Color3.fromRGB(80, 250, 140)
+			fpsBadge.BackgroundColor3 = Color3.fromRGB(24, 46, 35)
+		elseif currentFps >= 35 then
+			fpsLabel.TextColor3 = Color3.fromRGB(250, 205, 80)
+			fpsBadge.BackgroundColor3 = Color3.fromRGB(48, 42, 22)
+		else
+			fpsLabel.TextColor3 = Color3.fromRGB(255, 95, 95)
+			fpsBadge.BackgroundColor3 = Color3.fromRGB(50, 24, 28)
+		end
+
+		frameCount = 0
+		elapsedTime = 0
+	end
+end)
+
+-- ตรวจสอบว่าเป็นชิ้นส่วนของตัวละครผู้เล่นหรือไม่
+local function isPlayerCharacterPart(obj: Instance): boolean
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character and obj:IsDescendantOf(plr.Character) then
+			return true
+		end
+	end
+	return false
+end
+
+-- ตรวจสอบชื่อว่าเข้าข่ายใบไม้/พุ่มไม้หรือไม่
+local function isFoliageName(name: string): boolean
+	local lower = string.lower(name)
+	for _, kw in ipairs(FOLIAGE_KEYWORDS) do
+		if string.find(lower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+-- ลบ/ปิดเอฟเฟกต์แสง หมอก เงา
+local function cleanAtmosphereAndLights()
+	pcall(function()
+		Lighting.GlobalShadows = false
+		Lighting.FogStart = 1e6
+		Lighting.FogEnd = 1e6
+		Lighting.EnvironmentDiffuseScale = 0
+		Lighting.EnvironmentSpecularScale = 0
+		if Lighting:FindFirstChildOfClass("Atmosphere") then
+			local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+			atmo.Density = 0
+			atmo.Haze = 0
+			atmo.Glare = 0
+		end
+	end)
+
+	for _, desc in ipairs(Lighting:GetDescendants()) do
+		for _, className in ipairs(LIGHT_EFFECT_CLASSES) do
+			if desc:IsA(className) then
+				pcall(function()
+					if desc:IsA("Light") or desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Fire") or desc:IsA("Smoke") or desc:IsA("Sparkles") then
+						desc.Enabled = false
+					elseif desc:IsA("PostEffect") then
+						desc.Enabled = false
+					end
+				end)
+				break
+			end
+		end
+	end
+end
+
+-- จัดการชิ้นส่วนแบบค่อยๆ โหลด (Batch + yield) เพื่อไม่ให้ค้าง
+local function processWorldGradually(runId: number)
+	statusLabel.Text = "กำลังปิดเงาและลบหมอก..."
+	cleanAtmosphereAndLights()
+	task.wait(0.1)
+	if not isBoostActive or runId ~= boostRunId then return end
+
+	statusLabel.Text = "กำลังค่อยๆ ลบใบไม้และพุ่มไม้..."
+	local descendants = Workspace:GetDescendants()
+	local total = #descendants
+	local batchSize = 180 -- ปรับตัวเลขนี้ได้ (น้อยลง = โหลดช้าลงแต่ลื่นขึ้น)
+
+	for i = 1, total do
+		if not isBoostActive or runId ~= boostRunId then return end
+
+		local obj = descendants[i]
+		if obj and obj.Parent and not isPlayerCharacterPart(obj) then
+			-- 1) ลบใบไม้และพุ่มไม้ (ยกเว้นส่วนสำคัญของตัวละคร)
+			if isFoliageName(obj.Name) then
+				if obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("MeshPart") then
+					pcall(function()
+						obj:Destroy()
+					end)
+					continue
+				end
+			end
+
+			-- 2) ทำให้พื้นผิวเรียบและเป็นสีเทา
+			if obj:IsA("BasePart") and not obj:IsA("Terrain") then
+				pcall(function()
+					obj.Material = Enum.Material.SmoothPlastic
+					obj.Color = GRAY_COLOR
+					if obj:IsA("MeshPart") then
+						obj.TextureID = ""
+					end
+				end)
+			elseif obj:IsA("Decal") or obj:IsA("Texture") then
+				pcall(function()
+					obj:Destroy()
+				end)
+			end
+
+			-- 3) ปิดเอฟเฟกต์แสงและอนุภาคในแมพ
+			for _, className in ipairs(LIGHT_EFFECT_CLASSES) do
+				if obj:IsA(className) then
+					pcall(function()
+						if obj:IsA("Light") or obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+							obj.Enabled = false
+						end
+					end)
+					break
+				end
+			end
+		end
+
+		-- ค่อยๆ โหลดแบบไม่ให้ค้าง
+		if i % batchSize == 0 then
+			local pct = math.clamp(math.floor((i / math.max(total, 1)) * 100), 1, 100)
+			if pct < 50 then
+				statusLabel.Text = ("ค่อยๆ โหลดลดกราฟิก... %d%%"):format(pct)
+			else
+				statusLabel.Text = ("ปรับพื้นผิวสีเทาและลบพุ่มไม้... %d%%"):format(pct)
+			end
+			task.wait(0.03)
+		end
+	end
+
+	-- ปรับ Terrain ให้เรียบโทนเทาด้วย
+	if Workspace:FindFirstChildOfClass("Terrain") then
+		pcall(function()
+			local terrain = Workspace:FindFirstChildOfClass("Terrain")
+			terrain.WaterWaveSize = 0
+			terrain.WaterWaveSpeed = 0
+			terrain.WaterReflectance = 0
+			terrain.WaterTransparency = 1
+		end)
+	end
+
+	if isBoostActive and runId == boostRunId then
+		statusLabel.Text = "เสร็จสิ้น • ล้างแสงทุก 0.5 วิ (ไม่หน่วง)"
+	end
+end
+
+-- ลูปเคลียร์เอฟเฟกต์แสงทุกๆ 0.5 วินาทีแบบไม่หน่วง
+task.spawn(function()
+	while true do
+		task.wait(0.5)
+		if isBoostActive then
+			local now = os.clock()
+			if now - lastLightingClean >= 0.45 then
+				lastLightingClean = now
+				cleanAtmosphereAndLights()
+
+				-- ทยอยปิดแสง/อนุภาคใหม่ที่เกิดในแมพทีละนิด
+				local lightBatch = 0
+				for _, obj in ipairs(Workspace:GetDescendants()) do
+					if not isBoostActive then break end
+					if obj:IsA("Light") or obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+						pcall(function()
+							if obj.Enabled then
+								obj.Enabled = false
+							end
+						end)
+						lightBatch += 1
+						if lightBatch % 120 == 0 then
+							task.wait()
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- กดปุ่มเดียวเปิด/ปิดโหมด
+toggleBtn.MouseButton1Click:Connect(function()
+	isBoostActive = not isBoostActive
+	boostRunId += 1
+	local currentId = boostRunId
+
+	if isBoostActive then
+		toggleBtn.Text = "กำลังเปิดโหมด FPS BOOST (กดเพื่อปิด)"
+		TweenService:Create(toggleBtn, TweenInfo.new(0.2), {
+			BackgroundColor3 = Color3.fromRGB(35, 165, 95)
+		}):Play()
+
+		task.spawn(function()
+			processWorldGradually(currentId)
+		end)
+	else
+		toggleBtn.Text = "เปิดโหมดลดกราฟิก (FPS BOOST)"
+		TweenService:Create(toggleBtn, TweenInfo.new(0.2), {
+			BackgroundColor3 = Color3.fromRGB(58, 120, 245)
+		}):Play()
+		statusLabel.Text = "ปิดโหมดแล้ว (ชิ้นส่วนที่ลบไปแล้วจะไม่กลับมา)"
+	end
+end)
