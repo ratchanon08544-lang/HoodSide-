@@ -1,0 +1,579 @@
+local Players, PathfindingService, RunService = game:GetService("Players"), game:GetService("PathfindingService"), game:GetService("RunService")
+local VIM, PPS, ReplicatedStorage = game:GetService("VirtualInputManager"), game:GetService("ProximityPromptService"), game:GetService("ReplicatedStorage")
+local GuiService, UserInputService, player = game:GetService("GuiService"), game:GetService("UserInputService"), Players.LocalPlayer
+
+local CFG = {
+	WalkSpeed = 24, ArriveDist = 3.4, WpDist = 4.2, DotSpacing = 4.5, PinkColor = Color3.fromRGB(255, 95, 185),
+	Box2Cd = 0.25, DropCd = 0.25, BankCd = 0.4, DropMin = 1.2, DropGone = 0.35, DropDone = 0.05, DropMax = 6,
+	MinDep = 200, DepAmt = 200, BankTh = 200,
+	JobPos = Vector3.new(60.5, 12.3, -216.2), BankPos = Vector3.new(58, 13, -153),
+	Box1Pos = Vector3.new(82.6, 12.3, -212.9), Box2Pos = Vector3.new(98.8, 12.4, -213.7),
+	CarryModes = { { name = "มือถือกล่อง", pos = "Box1Pos", count = 1 }, { name = "รถเข็นกล่อง", pos = "Box1Pos", count = 2 }, { name = "รถเข็นลัง", pos = "Box2Pos", count = 2 } },
+	DropSpots = { Vector3.new(107, 12.3, -185), Vector3.new(100.1, 12.3, -184.7), Vector3.new(120, 12.3, -186), Vector3.new(114, 12.3, -185), Vector3.new(93.2, 12.3, -185.1), Vector3.new(62, 12.3, -192), Vector3.new(79, 12.3, -184), Vector3.new(86, 12.3, -185) }
+}
+
+local trailFolder = workspace:FindFirstChild("PinkTrailDots") or Instance.new("Folder")
+trailFolder.Name, trailFolder.Parent = "PinkTrailDots", workspace
+
+local running, advancing, boxMode = false, false, 1
+local state, targetPos, waypoints, wpIdx, dropIdx = "IDLE", nil, {}, 2, 1
+local stuckT, lastPos, lastPress, boxPressCount = 0, nil, 0, 0
+local arrivedBox, arrivedDrop, dropDoneAt, goneSince = nil, nil, nil, nil
+local dropSawPrompt, dropFromShelf, lastScan, lastDropPos = false, false, 0, nil
+local boxesHeld, peakSeen, extraTries = 0, 0, 0
+local tapMode, minimized, carrying = true, false, false
+local doors, prompts, origHold = {}, {}, {}
+local holdBusy, jobTries, lastJobTry = false, 0, 0
+local stuckLvl, directUntil, sideStepUntil = 0, 0, 0
+local wantBank, bankAuto, bankCooldown, money = false, false, 0, 0
+local radii = { 1.4, 1.0, 0.7 }
+
+local function normAmt(v)
+	local n = tonumber(v)
+	if not n or n ~= n then return math.max(CFG.MinDep, tonumber(CFG.DepAmt) or CFG.MinDep) end
+	n = math.floor(n)
+	return n < CFG.MinDep and CFG.MinDep or n
+end
+CFG.DepAmt = normAmt(CFG.DepAmt)
+
+local function reqServer(args)
+	pcall(function()
+		local rem = ReplicatedStorage:FindFirstChild("Remotes")
+		local req = rem and rem:FindFirstChild("Request")
+		if req then req:InvokeServer(unpack(args)) end
+	end)
+end
+
+local function requestRespawn()
+	reqServer({ "respawn" })
+end
+
+task.spawn(function()
+	while true do
+		task.wait(2)
+		local c = player.Character
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health <= 0 then
+			carrying, boxesHeld, peakSeen, extraTries = false, 0, 0, 0
+			requestRespawn()
+		end
+	end
+end)
+
+local function getChar()
+	local c, hrp, hum = player.Character, player.Character and player.Character:FindFirstChild("HumanoidRootPart"), player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	return (hrp and hum and hum.Health > 0) and c or nil, hrp, hum
+end
+
+local function countCarried()
+	local c, n = player.Character, 0
+	if not c then return 0 end
+	for _, d in ipairs(c:GetDescendants()) do
+		if d:IsA("Tool") or d:IsA("Model") or d:IsA("BasePart") then
+			local s = string.lower(d.Name)
+			if d:IsA("Tool") or s:find("box") or s:find("crate") or s:find("package") or s:find("กล่อง") or s:find("ลัง") then n += 1 end
+		end
+	end
+	return n
+end
+
+local function isDoorLeaf(p)
+	if not p or not p:IsA("BasePart") or p:IsDescendantOf(trailFolder) then return false end
+	if player.Character and p:IsDescendantOf(player.Character) then return false end
+	if math.max(p.Size.X, p.Size.Y, p.Size.Z) > 18 then return false end
+	local n, pn = p.Name:lower(), p.Parent and p.Parent.Name:lower() or ""
+	if n:find("frame") or n:find("wall") or n:find("วงกบ") then return false end
+	if n:find("door") or pn:find("door") or n:find("ประตู") or pn:find("ประตู") then return true end
+	return p:FindFirstChildOfClass("HingeConstraint") ~= nil or (p.Parent and p.Parent:FindFirstChildOfClass("HingeConstraint") ~= nil)
+end
+
+local function passPart(p)
+	p.CanCollide, p.CanTouch = false, false
+	if not p:FindFirstChild("PassMod") then
+		local m = Instance.new("PathfindingModifier")
+		m.Name, m.PassThrough, m.Parent = "PassMod", true, p
+	end
+end
+
+local function applyDoorPass(p)
+	if not isDoorLeaf(p) then return end
+	if not table.find(doors, p) then table.insert(doors, p) end
+	passPart(p)
+	if p.Parent then
+		for _, sib in ipairs(p.Parent:GetChildren()) do
+			if sib ~= p and sib:IsA("BasePart") and (sib.Position - p.Position).Magnitude <= 6 then
+				local n = sib.Name:lower()
+				if n:find("frame") or n:find("wall") or n:find("วงกบ") then passPart(sib) end
+			end
+		end
+	end
+end
+
+local function instPos(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then return inst.Position end
+	if inst:IsA("Attachment") then return inst.WorldPosition end
+	if inst:IsA("Model") then local bp = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true); return bp and bp.Position end
+	local bp = inst:FindFirstChildWhichIsA("BasePart", true) or inst:FindFirstAncestorWhichIsA("BasePart")
+	if bp then return bp.Position end
+	local m = inst:FindFirstAncestorWhichIsA("Model")
+	local mp = m and (m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true))
+	return mp and mp.Position
+end
+
+local function isJobPrompt(pr)
+	local p = pr and instPos(pr.Parent)
+	return p and (p - CFG.JobPos).Magnitude < 10
+end
+
+local function regPrompt(pr)
+	if not pr or table.find(prompts, pr) then return end
+	table.insert(prompts, pr)
+	if origHold[pr] == nil then
+		local ok, v = pcall(function() return pr.HoldDuration end)
+		origHold[pr] = ok and v or 0.5
+	end
+	if (running or tapMode) and not isJobPrompt(pr) then pcall(function() pr.HoldDuration = 0 end) end
+end
+
+local function applyHold()
+	local fast = running or tapMode
+	for i = #prompts, 1, -1 do
+		local pr = prompts[i]
+		if pr and pr.Parent then
+			pcall(function() pr.HoldDuration = (fast and not isJobPrompt(pr)) and 0 or (origHold[pr] or 0.5) end)
+		else origHold[pr] = nil; table.remove(prompts, i) end
+	end
+end
+
+local function sendKey(kc, down)
+	pcall(function() VIM:SendKeyEvent(down, kc, false, game) end)
+end
+
+local function holdPrompt(pr)
+	if holdBusy then return end
+	holdBusy = true
+	task.spawn(function()
+		local hd = origHold[pr] or 0.5
+		if hd <= 0 then hd = 0.5 end
+		local kc = (pr.KeyboardKeyCode ~= Enum.KeyCode.Unknown) and pr.KeyboardKeyCode or Enum.KeyCode.E
+		pcall(function() pr.HoldDuration = hd; pr:InputHoldBegin() end)
+		sendKey(kc, true); task.wait(hd + 0.25)
+		pcall(function() pr:InputHoldEnd() end); sendKey(kc, false)
+		holdBusy = false
+	end)
+end
+
+local function hasJob()
+	local pg = player:FindFirstChild("PlayerGui")
+	if not pg then return false end
+	for _, d in ipairs(pg:GetDescendants()) do
+		if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible then
+			local t = (d.Text or ""):lower()
+			if t == "remove job" or t:find("ยกเลิกงาน") then return true end
+		end
+	end
+	return false
+end
+
+local function getMoney()
+	local pg = player:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	local best, bestX = nil, -1
+	for _, d in ipairs(pg:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Visible then
+			local s = d.Text:match("^%s*%$%s*([%d,%.]+)%s*$")
+			if s and d.AbsolutePosition.Y < 120 and d.AbsolutePosition.X > bestX then
+				bestX, best = d.AbsolutePosition.X, tonumber((s:gsub(",", "")))
+			end
+		end
+	end
+	return best
+end
+
+local function findPrompt(pPos, tPos, rad)
+	local best, bestD = nil, math.huge
+	for _, pr in ipairs(prompts) do
+		local ok, en = pcall(function() return pr.Enabled end)
+		if pr and pr.Parent and pr:IsDescendantOf(workspace) and ok and en then
+			local pp = instPos(pr.Parent)
+			if pp then
+				local dp, dt = (pp - pPos).Magnitude, tPos and (pp - tPos).Magnitude or 0
+				local maxAct = (pcall(function() return pr.MaxActivationDistance end) and pr.MaxActivationDistance) or 10
+				if dp <= math.max(maxAct + 8, 20) and (not tPos or dt <= math.max(maxAct + 14, rad)) and dp < bestD then best, bestD = pr, dp end
+			end
+		end
+	end
+	return best
+end
+
+local function tapPromptUI(pr)
+	local inset = GuiService:GetGuiInset()
+	local roots = { player:FindFirstChild("PlayerGui") }
+	pcall(function() if gethui then table.insert(roots, gethui()) end end)
+	local act, obj = pr and pr.ActionText or "", pr and pr.ObjectText or ""
+	for _, r in ipairs(roots) do
+		if r then
+			for _, d in ipairs(r:GetDescendants()) do
+				if d:IsA("TextLabel") and d.Visible and d.AbsoluteSize.X > 0 and d.Text ~= "" and ((act ~= "" and d.Text == act) or (obj ~= "" and d.Text == obj)) then
+					local g = d:FindFirstAncestorWhichIsA("GuiButton") or d
+					local x, y = g.AbsolutePosition.X + g.AbsoluteSize.X / 2 + inset.X, g.AbsolutePosition.Y + g.AbsoluteSize.Y / 2 + inset.Y
+					pcall(function()
+						if UserInputService.TouchEnabled then
+							VIM:SendTouchEvent(1, 0, x, y); task.delay(0.06, function() VIM:SendTouchEvent(1, 2, x, y) end)
+						else
+							VIM:SendMouseButtonEvent(x, y, 0, true, game, 0); task.delay(0.06, function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 0) end)
+						end
+					end)
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function pressE(pr, cd)
+	if (tick() - lastPress) < cd then return false end
+	lastPress = tick()
+	if pr then
+		pcall(function()
+			pr.HoldDuration = 0
+			if fireproximityprompt then fireproximityprompt(pr) else pr:InputHoldBegin() end
+			task.delay(0.08, function() if pr and pr.Parent then pcall(function() pr:InputHoldEnd() end) end end)
+		end)
+		tapPromptUI(pr)
+	end
+	local kc = (pr and pr.KeyboardKeyCode ~= Enum.KeyCode.Unknown) and pr.KeyboardKeyCode or Enum.KeyCode.E
+	sendKey(kc, true); task.delay(0.08, function() sendKey(kc, false) end)
+	return true
+end
+
+local function findShelf(pPos, allowNear)
+	local best, bestD = nil, math.huge
+	local roots = { player:FindFirstChild("PlayerGui"), workspace }
+	pcall(function() if gethui then table.insert(roots, gethui()) end end)
+	for _, r in ipairs(roots) do
+		if r then
+			for _, d in ipairs(r:GetDescendants()) do
+				if d:IsA("TextLabel") and (d.Text:lower():find("shelf") or d.Text:find("ชั้นวางของ")) then
+					local bg = d:FindFirstAncestorOfClass("BillboardGui")
+					local pos = bg and (instPos(bg.Adornee) or instPos(bg.Parent))
+					if pos and (pos - CFG.Box1Pos).Magnitude > 12 and (pos - CFG.Box2Pos).Magnitude > 12 and (pos - CFG.JobPos).Magnitude > 12 then
+						local skip = lastDropPos and (Vector3.new(pos.X, 0, pos.Z) - Vector3.new(lastDropPos.X, 0, lastDropPos.Z)).Magnitude < 5
+						local dd = (pos - pPos).Magnitude
+						if not skip and (allowNear or dd > 3) and dd < bestD then best, bestD = pos, dd end
+					end
+				end
+			end
+		end
+	end
+	return best and Vector3.new(best.X, pPos.Y, best.Z) or nil
+end
+
+for _, d in ipairs(workspace:GetDescendants()) do
+	if isDoorLeaf(d) and not table.find(doors, d) then table.insert(doors, d) elseif d:IsA("ProximityPrompt") then regPrompt(d) end
+end
+workspace.DescendantAdded:Connect(function(d)
+	if isDoorLeaf(d) then if running then applyDoorPass(d) elseif not table.find(doors, d) then table.insert(doors, d) end
+	elseif d:IsA("ProximityPrompt") then regPrompt(d) end
+end)
+
+local function drawDots(sPos, wps)
+	trailFolder:ClearAllChildren()
+	local prev, acc = sPos, 0
+	for _, wp in ipairs(wps) do
+		local vec, dist = wp.Position - prev, (wp.Position - prev).Magnitude
+		if dist > 0.05 then
+			local dir, d = vec.Unit, CFG.DotSpacing - acc
+			while d <= dist do
+				local p = Instance.new("Part")
+				p.Shape, p.Material, p.Color, p.Size = Enum.PartType.Ball, Enum.Material.Neon, CFG.PinkColor, Vector3.new(0.42, 0.42, 0.42)
+				p.Position, p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow, p.Parent = prev + dir * d + Vector3.new(0, 0.35, 0), true, false, false, false, false, trailFolder
+				d += CFG.DotSpacing
+			end
+			acc = math.max(0, dist - (d - CFG.DotSpacing))
+		end
+		prev = wp.Position
+	end
+end
+
+local function calcPath(tPos)
+	local _, hrp = getChar()
+	if not hrp then return end
+	targetPos, wpIdx, advancing, stuckT, lastPos = tPos, 2, false, 0, hrp.Position
+	arrivedBox, arrivedDrop, dropDoneAt, goneSince, dropSawPrompt, waypoints = nil, nil, nil, nil, false, nil
+	for i = math.min(1 + stuckLvl, #radii), #radii do
+		local path = PathfindingService:CreatePath({ AgentRadius = radii[i], AgentHeight = 5, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 3 })
+		local ok = pcall(function() path:ComputeAsync(hrp.Position, tPos) end)
+		if ok and path.Status == Enum.PathStatus.Success then waypoints = path:GetWaypoints(); break end
+	end
+	waypoints = waypoints or { PathWaypoint.new(tPos, Enum.PathWaypointAction.Walk) }
+	drawDots(hrp.Position, waypoints)
+end
+
+local function goNext(nextState, customPos, delaySec)
+	if not running or advancing then return end
+	advancing, boxPressCount = true, 0
+	task.delay(delaySec or 0.3, function()
+		advancing = false
+		if not running then return end
+		stuckLvl, sideStepUntil = 0, 0
+		if nextState == "GO_BOX2" and wantBank and not bankAuto then nextState, bankAuto = "GO_BANK", true end
+		state = nextState
+		local _, hrp = getChar()
+		if nextState == "GO_JOB" then calcPath(CFG.JobPos)
+		elseif nextState == "GO_BANK" then calcPath(CFG.BankPos)
+		elseif nextState == "GO_BOX2" then calcPath(CFG[CFG.CarryModes[boxMode].pos])
+		elseif nextState == "GO_DROP" then
+			local found = hrp and findShelf(hrp.Position)
+			local spot = customPos or found or CFG.DropSpots[dropIdx] or CFG.DropSpots[1]
+			calcPath(spot); dropFromShelf = (found ~= nil) and (spot == found)
+		end
+	end)
+end
+
+local function setFarm(on)
+	running = on; applyHold()
+	if on then
+		for _, p in ipairs(doors) do applyDoorPass(p) end
+		advancing, stuckT, lastPos, boxPressCount, dropIdx = false, 0, nil, 0, 1
+		lastDropPos, dropFromShelf, stuckLvl, directUntil, sideStepUntil = nil, false, 0, 0, 0
+		jobTries, lastJobTry, wantBank, bankAuto, carrying, boxesHeld = 0, 0, false, false, false, 0
+		state = "GO_JOB"; calcPath(CFG.JobPos)
+	else
+		state, targetPos, waypoints, wpIdx, advancing = "IDLE", nil, {}, 2, false
+		trailFolder:ClearAllChildren()
+		wantBank, bankAuto, carrying, boxesHeld = false, false, false, 0
+		local _, hrp, hum = getChar()
+		if hum then pcall(function() hum.WalkSpeed = 16; if hrp then hum:MoveTo(hrp.Position) end end) end
+	end
+end
+
+local parentGui = player:FindFirstChild("PlayerGui")
+pcall(function() if gethui then parentGui = gethui() end end)
+if parentGui and parentGui:FindFirstChild("HoodSideAutoFarmUI") then parentGui.HoodSideAutoFarmUI:Destroy() end
+
+local function makeBtn(parent, size, pos, bg, txt, tSize)
+	local b = Instance.new("TextButton")
+	b.Size, b.Position, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize, b.Parent = size, pos, bg, txt, Color3.fromRGB(245, 225, 255), Enum.Font.GothamBold, tSize or 12, parent
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8); return b
+end
+
+local sg = Instance.new("ScreenGui"); sg.Name, sg.ResetOnSpawn, sg.Parent = "HoodSideAutoFarmUI", false, parentGui
+local frame = Instance.new("Frame"); frame.Size, frame.Position = UDim2.fromOffset(232, 260), UDim2.new(0.5, -116, 0.25, 0)
+frame.BackgroundColor3, frame.Active, frame.Draggable, frame.Parent = Color3.fromRGB(14, 9, 24), true, true, sg
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+local stroke = Instance.new("UIStroke"); stroke.Color, stroke.Thickness, stroke.Transparency, stroke.Parent = Color3.fromRGB(155, 65, 255), 1.5, 0.15, frame
+
+local topBar = Instance.new("Frame"); topBar.Size, topBar.Position, topBar.BackgroundColor3, topBar.BorderSizePixel, topBar.Parent = UDim2.new(1, 0, 0, 30), UDim2.fromOffset(0, 0), Color3.fromRGB(28, 14, 48), 0, frame
+Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 12)
+local topFix = Instance.new("Frame"); topFix.Size, topFix.Position, topFix.BackgroundColor3, topFix.BorderSizePixel, topFix.Parent = UDim2.new(1, 0, 0, 12), UDim2.fromOffset(0, 18), Color3.fromRGB(28, 14, 48), 0, topBar
+
+local lbl = Instance.new("TextLabel"); lbl.Size, lbl.Position, lbl.BackgroundTransparency, lbl.TextXAlignment = UDim2.new(1, -44, 1, 0), UDim2.fromOffset(10, 0), 1, Enum.TextXAlignment.Left
+lbl.Text, lbl.TextColor3, lbl.Font, lbl.TextSize, lbl.Parent = "IDLE $0 held=0", Color3.fromRGB(225, 185, 255), Enum.Font.GothamBold, 11, topBar
+
+local minBtn = makeBtn(topBar, UDim2.fromOffset(24, 22), UDim2.new(1, -29, 0, 4), Color3.fromRGB(72, 28, 125), "−", 15)
+local body = Instance.new("Frame"); body.Size, body.Position, body.BackgroundTransparency, body.Parent = UDim2.new(1, 0, 1, -30), UDim2.fromOffset(0, 30), 1, frame
+local boxBtn = makeBtn(body, UDim2.new(1, -20, 0, 34), UDim2.fromOffset(10, 8), Color3.fromRGB(45, 20, 78), "", 12)
+local btn = makeBtn(body, UDim2.new(1, -20, 0, 42), UDim2.fromOffset(10, 48), Color3.fromRGB(98, 26, 175), "", 14)
+local tapBtn = makeBtn(body, UDim2.new(1, -20, 0, 34), UDim2.fromOffset(10, 96), Color3.fromRGB(125, 42, 215), "", 12)
+
+local amtBox = Instance.new("TextBox"); amtBox.Size, amtBox.Position = UDim2.new(1, -20, 0, 32), UDim2.fromOffset(10, 136)
+amtBox.BackgroundColor3, amtBox.Text, amtBox.PlaceholderText = Color3.fromRGB(26, 14, 46), tostring(CFG.DepAmt), "พิมพ์ยอดฝาก (ขั้นต่ำ 200)"
+amtBox.PlaceholderColor3, amtBox.TextColor3, amtBox.Font, amtBox.TextSize, amtBox.ClearTextOnFocus, amtBox.Parent = Color3.fromRGB(150, 115, 195), Color3.fromRGB(255, 225, 255), Enum.Font.GothamBold, 12, false, body
+Instance.new("UICorner", amtBox).CornerRadius = UDim.new(0, 8)
+local amtStroke = Instance.new("UIStroke"); amtStroke.Color, amtStroke.Thickness, amtStroke.Transparency, amtStroke.Parent = Color3.fromRGB(130, 55, 225), 1, 0.35, amtBox
+
+local bankBtn = makeBtn(body, UDim2.new(1, -20, 0, 34), UDim2.fromOffset(10, 174), Color3.fromRGB(66, 22, 118), "", 12)
+local modeColors = { Color3.fromRGB(45, 20, 78), Color3.fromRGB(88, 28, 138), Color3.fromRGB(122, 34, 172) }
+
+local function syncUI()
+	local v = normAmt(CFG.BankTh); CFG.BankTh, CFG.DepAmt = v, v
+	local m = CFG.CarryModes[boxMode]
+	boxBtn.Text, boxBtn.BackgroundColor3 = "โหมด " .. boxMode .. " : " .. m.name .. " (x" .. m.count .. ")", modeColors[boxMode]
+	btn.Text, btn.BackgroundColor3 = running and "Auto Farm : ON" or "Auto Farm : OFF", running and Color3.fromRGB(175, 48, 245) or Color3.fromRGB(98, 26, 175)
+	if not amtBox:IsFocused() then amtBox.Text = tostring(v) end
+	bankBtn.Text = "ฝากเงินเมื่อถึง : " .. tostring(v)
+	tapBtn.Text, tapBtn.BackgroundColor3 = tapMode and "แตะครั้งเดียว : ON" or "แตะครั้งเดียว : OFF", tapMode and Color3.fromRGB(125, 42, 215) or Color3.fromRGB(34, 22, 54)
+	minBtn.Text, body.Visible = minimized and "+" or "−", not minimized
+	frame.Size = minimized and UDim2.fromOffset(232, 30) or UDim2.fromOffset(232, 260)
+end
+
+PPS.PromptShown:Connect(function(pr) if (running or tapMode) and not isJobPrompt(pr) then pcall(function() pr.HoldDuration = 0 end) end end)
+minBtn.MouseButton1Click:Connect(function() minimized = not minimized; syncUI() end)
+tapBtn.MouseButton1Click:Connect(function() tapMode = not tapMode; applyHold(); syncUI() end)
+amtBox.FocusLost:Connect(function() local v = normAmt(amtBox.Text); CFG.BankTh, CFG.DepAmt = v, v; syncUI() end)
+bankBtn.MouseButton1Click:Connect(function()
+	local v = normAmt(amtBox.Text); CFG.BankTh, CFG.DepAmt = v, v; syncUI()
+	if running then wantBank = true; if boxesHeld == 0 and not advancing then goNext("GO_BANK", nil, 0.1) end end
+end)
+boxBtn.MouseButton1Click:Connect(function()
+	boxMode = boxMode % #CFG.CarryModes + 1; syncUI()
+	if running and state == "GO_BOX2" and not advancing then calcPath(CFG[CFG.CarryModes[boxMode].pos]) end
+end)
+btn.MouseButton1Click:Connect(function() setFarm(not running); syncUI() end)
+player.CharacterAdded:Connect(function()
+, peakSeen, extraTries = false, 0, 0, 0
+	wantBank, bankAuto = false, false
+	if running then task.wait(0.75); setFarm(true); syncUI() end
+end)
+syncUI()
+
+RunService.Heartbeat:Connect(function(dt)
+	if not running or not targetPos then return end
+	local _, hrp, hum = getChar()
+	if not hrp or not hum then return end
+	local cur = hrp.Position
+	local dist = (Vector3.new(targetPos.X, cur.Y, targetPos.Z) - cur).Magnitude
+	hum.WalkSpeed = CFG.WalkSpeed
+
+	if state == "GO_DROP" and not dropDoneAt and not advancing and dist > CFG.ArriveDist and (tick() - lastScan) >= 0.5 then
+		lastScan = tick()
+		local found = findShelf(cur, true)
+		if found and (not dropFromShelf or (Vector3.new(found.X, 0, found.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude > 4) then
+			dropFromShelf = true; calcPath(found); return
+		end
+	end
+
+	stuckT = stuckT + dt
+	if stuckT >= 1.0 then
+		stuckT = 0
+		if lastPos and (cur - lastPos).Magnitude < 0.8 and dist > CFG.ArriveDist then
+			stuckLvl = stuckLvl + 1
+			hum.Jump = true
+			if stuckLvl == 1 then
+				calcPath(targetPos)
+			else
+				local toTarget = (Vector3.new(targetPos.X, cur.Y, targetPos.Z) - cur)
+				local fwd = toTarget.Magnitude > 0.1 and toTarget.Unit or Vector3.new(1, 0, 0)
+				local side = Vector3.new(-fwd.Z, 0, fwd.X)
+				local dir = (stuckLvl % 2 == 0) and side or -side
+				local sidePos = cur + dir * 4
+				hum:MoveTo(sidePos)
+				sideStepUntil = tick() + 0.7
+				if stuckLvl >= 4 then directUntil = tick() + 1.5; stuckLvl = 0 end
+			end
+			lastPos = cur
+			return
+		end
+		lastPos = cur
+	end
+
+	if tick() < sideStepUntil then
+		return
+	elseif stuckLvl > 0 and sideStepUntil > 0 and tick() >= sideStepUntil then
+		sideStepUntil = 0
+		calcPath(targetPos)
+		return
+	end
+
+	if tick() < directUntil then
+		hum:MoveTo(targetPos); hum.Jump = true
+	elseif wpIdx <= #waypoints then
+		local wp = waypoints[wpIdx]
+		if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+		hum:MoveTo(wp.Position)
+		if (Vector3.new(wp.Position.X, cur.Y, wp.Position.Z) - cur).Magnitude <= CFG.WpDist then wpIdx = wpIdx + 1 end
+	else
+		hum:MoveTo(targetPos)
+	end
+
+	local md = hum.MoveDirection
+	if md.Magnitude > 0.1 then
+		local rp = RaycastParams.new()
+		rp.FilterDescendantsInstances = { player.Character, trailFolder }
+		if workspace:Raycast(cur - Vector3.new(0, 1.5, 0), md * 3, rp) then hum.Jump = true end
+	end
+
+	if dist > CFG.ArriveDist then return end
+	hum:MoveTo(targetPos)
+
+	if state == "GO_JOB" then
+		if (tick() - lastJobTry) >= 0.5 then
+			lastJobTry = tick()
+			if hasJob() or jobTries >= 2 then
+				jobTries = 0
+				goNext("GO_BOX2", nil, 0.2)
+			else
+				local pr = findPrompt(cur, targetPos, 28)
+				if pr and not holdBusy then jobTries = jobTries + 1; holdPrompt(pr) end
+			end
+		end
+
+	elseif state == "GO_BANK" then
+		if pressE(findPrompt(cur, targetPos, 28), CFG.BankCd) and not advancing then
+			local amt = bankAuto and math.floor(money) or CFG.DepAmt
+			task.spawn(function() reqServer({ "bank.transfer", { op = "deposit", amount = normAmt(amt) } }) end)
+			advancing = true
+			task.delay(0.8, function()
+				advancing = false
+				if not running then return end
+				if bankAuto then
+					bankAuto, wantBank, bankCooldown = false, false, tick() + 20
+					goNext("GO_BOX2", nil, 0.1)
+				else
+					state, targetPos, running = "IDLE", nil, false
+					trailFolder:ClearAllChildren()
+					syncUI()
+				end
+			end)
+		end
+
+	elseif state == "GO_BOX2" then
+		arrivedBox = arrivedBox or tick()
+		if pressE(findPrompt(cur, targetPos, 30), CFG.Box2Cd) then boxPressCount = boxPressCount + 1 end
+		local want = CFG.CarryModes[boxMode].count
+		if boxPressCount >= want or (tick() - arrivedBox) >= (0.8 + want * 0.7) then
+			carrying, boxesHeld = true, want
+			peakSeen, extraTries = 0, 0
+			arrivedBox, lastDropPos = nil, nil
+			goNext("GO_DROP", nil, 0)
+		end
+
+	elseif state == "GO_DROP" then
+		arrivedDrop = arrivedDrop or tick()
+		if not dropDoneAt then
+			local pr = findPrompt(cur, targetPos, 30)
+			if pr then dropSawPrompt = true; pressE(pr, CFG.DropCd)
+			elseif not dropSawPrompt then pressE(nil, CFG.DropCd) end
+			if dropSawPrompt and not pr then goneSince = goneSince or tick() else goneSince = nil end
+			local stayed = tick() - arrivedDrop
+			local promptGone = goneSince and (tick() - goneSince) >= CFG.DropGone
+			local n = countCarried()
+			if n > peakSeen then peakSeen = n end
+			local delivered = peakSeen > 0 and n < peakSeen
+			if delivered or (stayed >= CFG.DropMin and promptGone) or stayed >= CFG.DropMax then
+				dropDoneAt, lastDropPos = tick(), targetPos
+			elseif not dropFromShelf and not dropSawPrompt and not advancing and stayed >= 2 then
+				dropIdx = dropIdx % #CFG.DropSpots + 1
+				goNext("GO_DROP", findShelf(cur) or CFG.DropSpots[dropIdx], 0.3)
+				return
+			end
+		end
+		if dropDoneAt and not advancing and (tick() - dropDoneAt) >= CFG.DropDone then
+			local n = countCarried()
+			boxesHeld = math.max(0, boxesHeld - 1)
+			if peakSeen > 0 then
+				if n == 0 then boxesHeld = 0
+				elseif boxesHeld == 0 and extraTries < 2 then boxesHeld = 1; extraTries = extraTries + 1 end
+			end
+			peakSeen = n
+			if boxesHeld > 0 then carrying = true; goNext("GO_DROP", nil, 0)
+			else carrying = false; goNext("GO_BOX2", nil, 0) end
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(1)
+		if running or tapMode then applyHold() end
+		local m = getMoney()
+		if m then money = m end
+		if running and not wantBank and not bankAuto and money >= CFG.BankTh and tick() > bankCooldown then
+			wantBank = true
+		end
+		lbl.Text = state .. " $" .. money .. " held=" .. boxesHeld
+	end
+end)
