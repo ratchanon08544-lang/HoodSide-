@@ -1,7 +1,7 @@
 local function S(n) return game:GetService(n) end
 local PFS,RunService,VIM,PPS,RS = S"PathfindingService",S"RunService",S"VirtualInputManager",S"ProximityPromptService",S"ReplicatedStorage"
 local player,C,V3 = S"Players".LocalPlayer,Color3.fromRGB,Vector3.new
-local CFG = { WalkSpeed=24, ArriveDist=3.4, WpDist=4.2, DotSpacing=4.5, PathShowDelay=0.6, RespawnDelay=1.2, PinkColor=C(255,95,185),
+local CFG = { WalkSpeed=24, ArriveDist=3.4, WpDist=4.2, DotSpacing=4.5, PathShowDelay=0.6, RespawnDelay=1.2, PinkColor=C(0,0,0),
 	Box2Cd=0.25, DropCd=0.25, DropMin=1.2, DropGone=0.35, DropDone=0.05, DropMax=6, DepAmt=200, BankTh=200, NoMoneyTimeout=60, AtmPos=V3(-318.6,12.6,-83.7),
 	Dollies={{name="Basic dolly",key="diablito",price=1500,counter=3,pos=V3(-319.7,12.9,-129.8),match={"basicdolly","diablito"},on=true}}, LvBoxes={{45,5},{30,4},{15,3},{5,2},{1,1}}, JobHolds=2,
 	JobPos=V3(60.5,12.3,-216.2), BankPos1=V3(65.9,12,-233.6), BankPos2=V3(58.8,12,-153.7), Box1Pos=V3(82.6,12.3,-212.9), Box2Pos=V3(98.8,12.4,-213.7),
@@ -127,7 +127,7 @@ local function drawDots(sPos,wps)
 		local vec=wp.Position-prev; local dist=vec.Magnitude
 		if dist>0.05 then local dir,d=vec.Unit,CFG.DotSpacing-acc
 			while d<=dist do
-				local p=Instance.new("Part"); p.Shape,p.Material,p.Color,p.Size = Enum.PartType.Ball,Enum.Material.Neon,CFG.PinkColor,V3(.42,.42,.42)
+				local p=Instance.new("Part"); p.Shape,p.Material,p.Color,p.Size = Enum.PartType.Ball,Enum.Material.SmoothPlastic,CFG.PinkColor,V3(.42,.42,.42)
 				p.Position,p.Anchored,p.CanCollide,p.CanTouch,p.CanQuery,p.CastShadow,p.Parent = prev+dir*d+V3(0,.35,0),true,false,false,false,false,trail; d+=CFG.DotSpacing
 			end
 			acc=math.max(0,dist-(d-CFG.DotSpacing))
@@ -135,6 +135,7 @@ local function drawDots(sPos,wps)
 		prev=wp.Position
 	end
 end
+local backing,backoff=false,nil
 local function calcPath(tPos)
 	local c,hrp,hum=getChar(); if not c then return end
 	pathToken+=1; local my=pathToken
@@ -145,11 +146,46 @@ local function calcPath(tPos)
 	local path=PFS:CreatePath({AgentRadius=2.0,AgentHeight=5.0,AgentCanJump=true,AgentCanClimb=true})
 	local ok=pcall(function() path:ComputeAsync(hrp.Position,tPos) end)
 	if my~=pathToken then return end
+	if ok and path.Status==Enum.PathStatus.Success then
+		local conn; conn=path.Blocked:Connect(function(i)
+			if my~=pathToken or not running then conn:Disconnect(); return end
+			if i>=wpIdx and backoff then backoff() end
+		end)
+	end
 	local c2,hrp2=getChar(); if not c2 then pathing=false; return end
 	waypoints = (ok and path.Status==Enum.PathStatus.Success) and path:GetWaypoints() or {PathWaypoint.new(tPos,Enum.PathWaypointAction.Walk)}
 	drawDots(hrp2.Position,waypoints)
 	moveAt = flat(tPos,hrp2.Position)<=CFG.ArriveDist and 0 or tick()+CFG.PathShowDelay
 	lastPos,stuckT,pathing = hrp2.Position,0,false
+end
+local lastBack=0
+backoff=function()
+	if backing or not running or not targetPos then return end
+	if tick()-lastBack<1.5 then calcPath(targetPos); return end
+	local c=getChar(); if not c then return end
+	backing,lastBack=true,tick(); local my,tp=pathToken,targetPos
+	task.spawn(function()
+		local t0=tick()
+		while tick()-t0<0.7 and my==pathToken and running do
+			local c2,h2,hu2=getChar(); if not c2 then break end
+			hu2:MoveTo(h2.Position-h2.CFrame.LookVector*6); task.wait(0.1)
+		end
+		backing=false
+		if my==pathToken and running and getChar() then calcPath(tp) end
+	end)
+end
+local rp=RaycastParams.new(); rp.FilterType=Enum.RaycastFilterType.Exclude
+local lastJmp=0
+local function obstacleJump(hrp,hum,tp)
+	if tick()-lastJmp<0.15 then return end; lastJmp=tick()
+	local d=V3(tp.X-hrp.Position.X,0,tp.Z-hrp.Position.Z); if d.Magnitude<0.5 then return end; d=d.Unit*3.2
+	rp.FilterDescendantsInstances={player.Character,trail}
+	local low=workspace:Raycast(hrp.Position-V3(0,1.8,0),d,rp)
+	if low and low.Instance.CanCollide and math.abs(low.Normal.Y)<0.5
+		and not (low.Instance.Parent and low.Instance.Parent:FindFirstChildOfClass("Humanoid")) then
+		local high=workspace:Raycast(hrp.Position+V3(0,3.5,0),d,rp)
+		if not high and hum.FloorMaterial~=Enum.Material.Air then hum.Jump=true end
+	end
 end
 local P={GO_JOB=CFG.JobPos,GO_BANK1=CFG.BankPos1,GO_BANK2=CFG.BankPos2,GO_ATM=CFG.AtmPos,GO_SHOP=CFG.AtmPos}
 local function goNext(nextState,customPos,delaySec)
@@ -166,7 +202,7 @@ local function resetCarry()
 	boxesHeld,peakSeen,extraTries,lastDropPos,boxPressCount,jobTries = 0,0,0,nil,0,0
 	arrivedDrop,dropDoneAt,goneSince,dropSawPrompt,dropFromShelf = nil,nil,nil,false,false
 	wantBank,bankAuto,bankBusy,tradeBusy = false,false,false,false
-	advancing,pathing = false,false; pathToken+=1
+	advancing,pathing,backing = false,false,false; pathToken+=1
 end
 local function norm(t) return (tostring(t):lower():gsub("[^%a]","")) end
 local function ownsDolly(d)
@@ -269,10 +305,10 @@ local function killChar()
 			local c=player.Character
 			if not c or c~=old or not c.Parent then break end
 			local hum=c:FindFirstChildOfClass("Humanoid"); if not hum then break end
+			if hum.Health<=0 or hum:GetState()==Enum.HumanoidStateType.Dead then break end
 			for _,f in ipairs(c:GetChildren()) do if f:IsA("ForceField") then pcall(f.Destroy,f) end end
 			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Dead) end)
 			pcall(function() c:BreakJoints() end)
-			if i>=2 then local head=c:FindFirstChild("Head"); if head then pcall(function() head:Destroy() end) end end
 			if i>=3 then pcall(function() hum.Health=0 end) end
 			task.wait(1.5)
 		end
@@ -305,6 +341,7 @@ RunService.Heartbeat:Connect(function(dt)
 	local c,hrp,hum = getChar(); if not c then return end
 	local cur=hrp.Position; local dist=flat(targetPos,cur)
 	hum.WalkSpeed = CFG.WalkSpeed
+	if backing then return end
 	if pathing or tick()<moveAt then hum:MoveTo(cur); return end
 	if state=="GO_DROP" and not dropDoneAt and not advancing and dist>CFG.ArriveDist and (tick()-lastScan)>=0.5 then
 		lastScan=tick(); local found=findShelf(cur,true)
@@ -312,10 +349,11 @@ RunService.Heartbeat:Connect(function(dt)
 	end
 	stuckT+=dt
 	if stuckT>=1.6 then stuckT=0
-		if lastPos and (cur-lastPos).Magnitude<1.0 and dist>CFG.ArriveDist then hum.Jump=true; calcPath(targetPos); lastPos=cur; return end
+		if lastPos and (cur-lastPos).Magnitude<1.0 and dist>CFG.ArriveDist then hum.Jump=true; lastPos=cur; backoff(); return end
 		lastPos=cur
 	end
 	local wp=waypoints[wpIdx]
+	if dist>CFG.ArriveDist then obstacleJump(hrp,hum,wp and wp.Position or targetPos) end
 	if wp then
 		if wp.Action==Enum.PathWaypointAction.Jump then hum.Jump=true end
 		hum:MoveTo(wp.Position); if flat(wp.Position,cur)<=CFG.WpDist then wpIdx+=1 end
@@ -376,9 +414,15 @@ task.spawn(function()
 			lbl.Text = state.." $"..money.." h="..boxesHeld.." Lv"..(getLevel() or "?").."x"..wantBoxes().." J:"..(hasJob() and "Y" or "N").." D:"..(dNeed and "N" or "Y"..ownSrc)
 	end
 end)
+local deadSince,lastRespawnReq=nil,0
 task.spawn(function()
-	local function hum() local c=player.Character; return c and c:FindFirstChildOfClass("Humanoid") end
-	while task.wait(0.2) do local h=hum()
-		if h and h.Health<=0 then onDeath(); repeat reqServer({"respawn"}); task.wait(2); h=hum() until h and h.Health>=math.min(100,h.MaxHealth) end
+	while task.wait(0.3) do
+		local c=player.Character; local h=c and c:FindFirstChildOfClass("Humanoid")
+		local dead = (not c) or (h and (h.Health<=0 or h:GetState()==Enum.HumanoidStateType.Dead))
+		if not dead then deadSince=nil
+		else
+			if not deadSince then deadSince=tick(); onDeath() end
+			if tick()-deadSince>=1 and tick()-lastRespawnReq>=2 then lastRespawnReq=tick(); reqServer({"respawn"}) end
+		end
 	end
 end)
