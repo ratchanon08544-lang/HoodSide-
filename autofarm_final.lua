@@ -203,44 +203,82 @@ local function setFarm(on)
 		local _,hrp,hum=getChar(); if hum then pcall(function() hum.WalkSpeed=16; hum:MoveTo(hrp.Position) end) end
 	end
 end
+local TS=S"TweenService"
 local function mk(cls,props,corner)
-local o=Instance.new(cls); if cls:find("^Text") then o.Font,o.TextSize,o.TextColor3 = Enum.Font.GothamBold,12,C(235,210,255) end
+local o=Instance.new(cls); if cls:find("^Text") then o.Font,o.TextSize,o.TextColor3 = Enum.Font.GothamBold,12,C(235,235,238) end
 for k,v in pairs(props) do o[k]=v end; if corner then Instance.new("UICorner",o).CornerRadius=UDim.new(0,corner) end; return o
 end
 local pg = player.PlayerGui
 if pg:FindFirstChild("HoodSideAutoFarmUI") then pg.HoodSideAutoFarmUI:Destroy() end
-local frame=mk("Frame",{Size=UDim2.fromOffset(232,262),Position=UDim2.new(0.5,-116,0.25,0),BackgroundColor3=C(14,9,24),Active=true,Draggable=true,Parent=mk("ScreenGui",{Name="HoodSideAutoFarmUI",ResetOnSpawn=false,Parent=pg})},12)
-local topBar=mk("Frame",{Size=UDim2.new(1,0,0,30),BackgroundColor3=C(28,14,48),BorderSizePixel=0,Parent=frame},12)
-local lbl=mk("TextLabel",{Size=UDim2.new(1,-44,1,0),Position=UDim2.fromOffset(10,0),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,Text="IDLE",TextColor3=C(225,185,255),TextSize=11,Parent=topBar})
-local minBtn=mk("TextButton",{Size=UDim2.fromOffset(24,22),Position=UDim2.new(1,-29,0,4),BackgroundColor3=C(72,28,125),TextSize=15,Parent=topBar},6)
+local frame=mk("Frame",{Size=UDim2.fromOffset(232,284),Position=UDim2.new(0.5,-116,0.25,0),BackgroundColor3=C(18,18,20),Active=true,Draggable=true,Parent=mk("ScreenGui",{Name="HoodSideAutoFarmUI",ResetOnSpawn=false,Parent=pg})},12)
+local topBar=mk("Frame",{Size=UDim2.new(1,0,0,30),BackgroundColor3=C(32,32,35),BorderSizePixel=0,Parent=frame},12)
+local lbl=mk("TextLabel",{Size=UDim2.new(1,-44,1,0),Position=UDim2.fromOffset(10,0),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,Text="IDLE",TextColor3=C(200,200,205),TextSize=11,Parent=topBar})
+local minBtn=mk("TextButton",{Size=UDim2.fromOffset(24,22),Position=UDim2.new(1,-29,0,4),BackgroundColor3=C(55,55,60),TextSize=15,Parent=topBar},6)
 local body=mk("Frame",{Size=UDim2.new(1,0,1,-30),Position=UDim2.fromOffset(0,30),BackgroundTransparency=1,Parent=frame})
-local function btnAt(y,h,r,p) p.Size,p.Position,p.Parent = UDim2.new(1,-20,0,h),UDim2.fromOffset(10,y),body; return mk("TextButton",p,r) end
-local boxBtn,btn,tapBtn = btnAt(8,34,8,{}),btnAt(48,42,9,{TextColor3=C(255,255,255),TextSize=14}),btnAt(96,34,8,{TextColor3=C(255,255,255)})
+local boxBtn=mk("TextButton",{Size=UDim2.new(1,-20,0,34),Position=UDim2.fromOffset(10,8),Parent=body},8)
+local refreshers={}
+local function toggle(y,text,get,set)
+	local row=mk("Frame",{Size=UDim2.new(1,-20,0,34),Position=UDim2.fromOffset(10,y),BackgroundColor3=C(30,30,33),Parent=body},8)
+	mk("TextLabel",{Size=UDim2.new(1,-62,1,0),Position=UDim2.fromOffset(10,0),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,Text=text,Parent=row})
+	local track=mk("TextButton",{Size=UDim2.fromOffset(44,22),Position=UDim2.new(1,-52,0.5,-11),Text="",AutoButtonColor=false,BackgroundColor3=C(70,70,76),Parent=row},11)
+	local knob=mk("Frame",{Size=UDim2.fromOffset(18,18),Position=UDim2.fromOffset(2,2),BackgroundColor3=C(245,245,248),Parent=track},9)
+	local function refresh()
+		local on=get()
+		TS:Create(knob,TweenInfo.new(0.15),{Position=on and UDim2.fromOffset(24,2) or UDim2.fromOffset(2,2)}):Play()
+		TS:Create(track,TweenInfo.new(0.15),{BackgroundColor3=on and C(70,200,110) or C(70,70,76)}):Play()
+	end
+	track.MouseButton1Click:Connect(function() set(not get()); refresh() end)
+	table.insert(refreshers,refresh); refresh()
+end
 local function numBox(y,text,key)
 	mk("TextLabel",{Size=UDim2.new(0.55,-14,0,34),Position=UDim2.fromOffset(10,y),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,Text=text,Parent=body})
-	local tb=mk("TextBox",{Size=UDim2.new(0.45,-10,0,34),Position=UDim2.new(0.55,0,0,y),BackgroundColor3=C(45,20,78),Text=tostring(CFG[key]),ClearTextOnFocus=false,Parent=body},8)
+	local tb=mk("TextBox",{Size=UDim2.new(0.45,-10,0,34),Position=UDim2.new(0.55,0,0,y),BackgroundColor3=C(40,40,44),Text=tostring(CFG[key]),ClearTextOnFocus=false,Parent=body},8)
 	tb.FocusLost:Connect(function() local n=tonumber(tb.Text); if n and n>=1 then CFG[key]=math.floor(n) end; tb.Text=tostring(CFG[key]) end)
 end
-numBox(138,"ฝากเมื่อเงิน ≥","BankTh"); numBox(178,"กดรับงาน (รอบ)","JobHolds")
-local modeColors = {C(45,20,78),C(88,28,138),C(122,34,172)}
+local function buyOn() for _,d in ipairs(CFG.Dollies) do if d.on then return true end end return false end
+toggle(48,"Auto Farm",function() return running end,function(v) setFarm(v) end)
+toggle(86,"แตะครั้งเดียว",function() return tapMode end,function(v) tapMode=v; applyHold() end)
+toggle(124,"ซื้อรถเข็น",buyOn,function(v)
+	for _,d in ipairs(CFG.Dollies) do d.on=v end
+	dAt=0
+	if running and not v and (state=="GO_ATM" or state=="GO_SHOP") then dollyTarget,tradeBusy=nil,false; goNext("GO_JOB",nil,0.1) end
+end)
+numBox(166,"ฝากเมื่อเงิน ≥","BankTh"); numBox(206,"กดรับงาน (รอบ)","JobHolds")
+local modeColors = {C(50,50,55),C(72,72,78),C(95,95,103)}
 local function syncUI()
 	local m=CFG.CarryModes[boxMode]
 	boxBtn.Text,boxBtn.BackgroundColor3 = "โหมด "..boxMode.." : "..m.name.." (x"..(m.count or "Lv")..")", modeColors[boxMode]
-	btn.Text,btn.BackgroundColor3 = running and "Auto Farm : ON" or "Auto Farm : OFF", running and C(175,48,245) or C(98,26,175)
-	tapBtn.Text,tapBtn.BackgroundColor3 = tapMode and "แตะครั้งเดียว : ON" or "แตะครั้งเดียว : OFF (กดค้างตามเกม)", tapMode and C(125,42,215) or C(34,22,54)
+	for _,f in ipairs(refreshers) do f() end
 	minBtn.Text,body.Visible = minimized and "+" or "−", not minimized
-	frame.Size = UDim2.fromOffset(232,minimized and 30 or 262)
+	frame.Size = UDim2.fromOffset(232,minimized and 30 or 284)
 end
 syncUI()
 minBtn.MouseButton1Click:Connect(function() minimized=not minimized; syncUI() end)
-tapBtn.MouseButton1Click:Connect(function() tapMode=not tapMode; applyHold(); syncUI() end)
 boxBtn.MouseButton1Click:Connect(function() boxMode=boxMode % #CFG.CarryModes+1; syncUI(); if running and state=="GO_BOX2" and not advancing then goNext("GO_BOX2",nil,0) end end)
-btn.MouseButton1Click:Connect(function() setFarm(not running); syncUI() end)
 local function onDeath() resetCarry(); if running then state,targetPos,waypoints,needRestart = "RESPAWN",nil,{},true end; trail:ClearAllChildren() end
 local function onChar(char) resetCarry(); needRestart=running
 local hum=char:WaitForChild("Humanoid",10); if hum then hum.Died:Connect(onDeath) end end
 if player.Character then task.spawn(onChar,player.Character) end
 player.CharacterAdded:Connect(onChar)
+local killing=false
+local function killChar()
+	if killing then return end; killing=true
+	task.spawn(function()
+		local old=player.Character
+		for i=1,8 do
+			local c=player.Character
+			if not c or c~=old or not c.Parent then break end
+			local hum=c:FindFirstChildOfClass("Humanoid"); if not hum then break end
+			for _,f in ipairs(c:GetChildren()) do if f:IsA("ForceField") then pcall(f.Destroy,f) end end
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Dead) end)
+			pcall(function() c:BreakJoints() end)
+			if i>=2 then local head=c:FindFirstChild("Head"); if head then pcall(function() head:Destroy() end) end end
+			if i>=3 then pcall(function() hum.Health=0 end) end
+			task.wait(1.5)
+		end
+		killing=false
+	end)
+end
 local function doBank()
 if bankBusy then return end; bankBusy=true
 task.spawn(function()
@@ -332,7 +370,7 @@ task.spawn(function()
 		if money~=lastMoney then lastMoney,moneyAt=money,tick() end
 		local shop = state=="GO_ATM" or state=="GO_SHOP"
 		if shop then moneyAt=tick() end
-		if running and state~="RESPAWN" and tick()-moneyAt>CFG.NoMoneyTimeout then moneyAt=tick(); local _,_,h=getChar(); if h then h.Health=0 else setFarm(true); syncUI() end end
+		if running and state~="RESPAWN" and tick()-moneyAt>CFG.NoMoneyTimeout then moneyAt=tick(); local _,_,h=getChar(); if h then killChar() else setFarm(true); syncUI() end end
 		if running and not wantBank and not bankAuto and not shop and money>=CFG.BankTh and tick()>bankCooldown then wantBank=true end
 		if tick()-dAt>2 then dAt=tick(); dNeed=needDolly() end
 			lbl.Text = state.." $"..money.." h="..boxesHeld.." Lv"..(getLevel() or "?").."x"..wantBoxes().." J:"..(hasJob() and "Y" or "N").." D:"..(dNeed and "N" or "Y"..ownSrc)
