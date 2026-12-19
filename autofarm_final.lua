@@ -12,7 +12,7 @@ local running,advancing,boxMode,tapMode,minimized,needRestart,pathing,forceJob,h
 local state,targetPos,waypoints,wpIdx,dropIdx = "IDLE",nil,{},2,1
 local stuckT,lastPos,lastPress,boxPressCount,lastScan,lastDropPos,moveAt,pathToken = 0,nil,0,0,0,nil,0,0
 local arrivedDrop,dropDoneAt,goneSince,dropSawPrompt,dropFromShelf = nil,nil,nil,nil,false,false
-local boxesHeld,peakSeen,extraTries,jobTries = 0,0,0,0
+local boxesHeld,peakSeen,extraTries,jobTries,jobRetry = 0,0,0,0,0
 local wantBank,bankAuto,bankBusy,bankCooldown,money,lastMoney,moneyAt,jobCache,jobAt = false,false,false,0,0,0,tick(),false,0
 local doors,prompts,origHold = {},{},{}
 local bought,detectWorks,tradeBusy,buyTries,dollyTarget,ownSrc,dAt,dNeed = {},{},false,0,nil,"",0,nil
@@ -36,17 +36,36 @@ return n
 end
 local function shown(d) local p=d; while p and not p:IsA("PlayerGui") do
 	if (p:IsA("GuiObject") and not p.Visible) or (p:IsA("ScreenGui") and not p.Enabled) then return false end; p=p.Parent end; return true end
-local function stacker(root) for _,d in ipairs(root:GetDescendants()) do if d:IsA("TextLabel") and d.Text:lower():find("stacker") then return true end end end
+local lvCache,lvAt
+local function clean(t) return (tostring(t):gsub("<[^>]+>",""):lower()) end
+local function overhead()
+	local c=player.Character; if not c then return false end
+	local function scan(root)
+		for _,d in ipairs(root:GetDescendants()) do
+			if d:IsA("TextLabel") then
+				local t=clean(d.Text)
+				if t:find("stocker",1,true) or t:find("stacker",1,true) then return true,tonumber(t:match("lv%.?%s*(%d+)")) end
+			end
+		end
+	end
+	local ok,lv=scan(c); if ok then return ok,lv end
+	for _,g in ipairs(player.PlayerGui:GetChildren()) do
+		if g:IsA("BillboardGui") and g.Adornee and g.Adornee:IsDescendantOf(c) then
+			ok,lv=scan(g); if ok then return ok,lv end
+		end
+	end
+	return false
+end
 local function hasJob(force)
 	if not force and tick()-jobAt<0.4 then return jobCache end
 	jobAt,jobCache = tick(),false
-	local c=player.Character; if not c then return false end
-	jobCache = stacker(c) or false
-if not jobCache then for _,d in ipairs(player.PlayerGui:GetDescendants()) do
-	if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text:lower():find("quit job") and shown(d) then jobCache=true; break end end end
+	local ok,lv=overhead()
+	if lv then lvCache,lvAt=lv,tick() end
+	jobCache = ok or false
+	if not jobCache then for _,d in ipairs(player.PlayerGui:GetDescendants()) do
+		if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text:lower():find("quit job") and shown(d) then jobCache=true; break end end end
 	return jobCache
 end
-local lvCache,lvAt
 local function getLevel()
 	if lvAt and tick()-lvAt<2 then return lvCache end; lvAt=tick()
 	local n
@@ -226,7 +245,7 @@ local function needDolly()
 	end
 end
 local function setFarm(on)
-	running=on; applyHold(); forceJob=on
+	running=on; applyHold(); forceJob=false; jobRetry=0
 	if on then
 		for _,p in ipairs(doors) do applyDoorPass(p) end
 		resetCarry(); dropIdx,moneyAt = 1,tick()
@@ -246,6 +265,7 @@ for k,v in pairs(props) do o[k]=v end; if corner then Instance.new("UICorner",o)
 end
 local pg = player.PlayerGui
 if pg:FindFirstChild("HoodSideAutoFarmUI") then pg.HoodSideAutoFarmUI:Destroy() end
+if pg:FindFirstChild("ISoGodToggle") then pg.ISoGodToggle:Destroy() end
 local frame=mk("Frame",{Size=UDim2.fromOffset(232,284),Position=UDim2.new(0.5,-116,0.25,0),BackgroundColor3=C(18,18,20),Active=true,Draggable=true,Parent=mk("ScreenGui",{Name="HoodSideAutoFarmUI",ResetOnSpawn=false,Parent=pg})},12)
 local topBar=mk("Frame",{Size=UDim2.new(1,0,0,30),BackgroundColor3=C(32,32,35),BorderSizePixel=0,Parent=frame},12)
 local lbl=mk("TextLabel",{Size=UDim2.new(1,-44,1,0),Position=UDim2.fromOffset(10,0),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,Text="IDLE",TextColor3=C(200,200,205),TextSize=11,Parent=topBar})
@@ -291,6 +311,10 @@ end
 syncUI()
 minBtn.MouseButton1Click:Connect(function() minimized=not minimized; syncUI() end)
 boxBtn.MouseButton1Click:Connect(function() boxMode=boxMode % #CFG.CarryModes+1; syncUI(); if running and state=="GO_BOX2" and not advancing then goNext("GO_BOX2",nil,0) end end)
+local tgui=mk("ScreenGui",{Name="ISoGodToggle",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=10,Parent=pg})
+local tgl=mk("TextButton",{Size=UDim2.fromOffset(104,30),AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,6),BackgroundColor3=C(18,18,20),Text="I SO GOD",TextSize=13,Parent=tgui},8)
+local tstroke=Instance.new("UIStroke"); tstroke.Thickness=1.5; tstroke.Color=C(70,200,110); tstroke.Parent=tgl
+tgl.MouseButton1Click:Connect(function() frame.Visible=not frame.Visible; tstroke.Color=frame.Visible and C(70,200,110) or C(90,90,96) end)
 local function onDeath() resetCarry(); if running then state,targetPos,waypoints,needRestart = "RESPAWN",nil,{},true end; trail:ClearAllChildren() end
 local function onChar(char) resetCarry(); needRestart=running
 local hum=char:WaitForChild("Humanoid",10); if hum then hum.Died:Connect(onDeath) end end
@@ -301,16 +325,26 @@ local function killChar()
 	if killing then return end; killing=true
 	task.spawn(function()
 		local old=player.Character
-		for i=1,8 do
-			local c=player.Character
-			if not c or c~=old or not c.Parent then break end
-			local hum=c:FindFirstChildOfClass("Humanoid"); if not hum then break end
-			if hum.Health<=0 or hum:GetState()==Enum.HumanoidStateType.Dead then break end
+		local function over()
+			local c=player.Character; if not c or c~=old or not c.Parent then return true end
+			local h=c:FindFirstChildOfClass("Humanoid")
+			return (not h) or h.Health<=0 or h:GetState()==Enum.HumanoidStateType.Dead
+		end
+		local c,hrp=getChar()
+		if c then
 			for _,f in ipairs(c:GetChildren()) do if f:IsA("ForceField") then pcall(f.Destroy,f) end end
-			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Dead) end)
-			pcall(function() c:BreakJoints() end)
-			if i>=3 then pcall(function() hum.Health=0 end) end
-			task.wait(1.5)
+			local home=hrp.CFrame
+			local yDie=math.max(workspace.FallenPartsDestroyHeight,-1e5)-60
+			warn("[AF] reset: void kill")
+			pcall(function() hrp.AssemblyLinearVelocity=V3(0,0,0); hrp.CFrame=CFrame.new(hrp.Position.X,yDie,hrp.Position.Z) end)
+			local t0=tick(); while tick()-t0<3.5 and not over() do task.wait(0.1) end
+			if not over() then
+				warn("[AF] reset: void failed, fallback")
+				local _,h2,hu2=getChar()
+				if h2 then pcall(function() h2.AssemblyLinearVelocity=V3(0,0,0); h2.CFrame=home end) end
+				if hu2 then pcall(function() hu2:ChangeState(Enum.HumanoidStateType.Dead) end) end
+				t0=tick(); while tick()-t0<3 and not over() do task.wait(0.1) end
+			end
 		end
 		killing=false
 	end)
@@ -385,7 +419,9 @@ RunService.Heartbeat:Connect(function(dt)
 			goNext(boxesHeld>0 and "GO_DROP" or "GO_BOX2",nil,0)
 		end
 	elseif state=="GO_JOB" then
-		if jobTries>=CFG.JobHolds and not holdBusy then forceJob,jobTries=false,0; goNext("GO_BOX2",nil,0.2)
+		if jobTries>=CFG.JobHolds and not holdBusy then
+			if hasJob(true) or jobRetry>=3 then forceJob,jobTries,jobRetry=false,0,0; goNext("GO_BOX2",nil,0.2)
+			elseif tick()-lastPress>=1.5 then jobTries,jobRetry=0,jobRetry+1 end
 		elseif hasJob() and not forceJob then jobTries=0; goNext("GO_BOX2",nil,0.2)
 		elseif jobTries<CFG.JobHolds and (tick()-lastPress)>=0.6 then lastPress=tick()
 			local pr=findPrompt(cur,targetPos,28)
@@ -422,7 +458,7 @@ task.spawn(function()
 		if not dead then deadSince=nil
 		else
 			if not deadSince then deadSince=tick(); onDeath() end
-			if tick()-deadSince>=1 and tick()-lastRespawnReq>=2 then lastRespawnReq=tick(); reqServer({"respawn"}) end
+			if tick()-deadSince>=1 and tick()-lastRespawnReq>=2 then lastRespawnReq=tick(); task.spawn(reqServer,{"respawn"}) end
 		end
 	end
 end)
