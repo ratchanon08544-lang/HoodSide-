@@ -437,7 +437,7 @@ task.spawn(function()
 	while task.wait(0.5) do
 		if running or tapMode then applyHold() end
 		if needRestart and getChar() then needRestart=false; task.wait(0.75)
-			if running then if getChar() then setFarm(true); syncUI(); if moveAt>0 then moveAt=math.max(moveAt,tick()+CFG.RespawnDelay) end else needRestart=true end end
+			if running then if getChar() then setFarm(true); forceJob=true; syncUI(); if moveAt>0 then moveAt=math.max(moveAt,tick()+CFG.RespawnDelay) end else needRestart=true end end
 		end
 		if running and state=="GO_JOB" and not forceJob and not advancing and hasJob() then goNext("GO_BOX2",nil,0.1) end
 		money = getMoney() or money
