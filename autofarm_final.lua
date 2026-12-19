@@ -1,3 +1,4 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
 local function S(n) return game:GetService(n) end
 local PFS,RunService,VIM,PPS,RS = S"PathfindingService",S"RunService",S"VirtualInputManager",S"ProximityPromptService",S"ReplicatedStorage"
 local player,C,V3 = S"Players".LocalPlayer,Color3.fromRGB,Vector3.new
@@ -271,15 +272,48 @@ local function setFarm(on)
 		local _,hrp,hum=getChar(); if hum then pcall(function() hum.WalkSpeed=16; hum:MoveTo(hrp.Position) end) end
 	end
 end
+-- ===== Settings (บันทึกอัตโนมัติ) + Server Hop config =====
+local HttpService,TeleportService = S"HttpService",S"TeleportService"
+local HOP = {
+	Interval   = 20*60,                      -- ย้ายเซิร์ฟทุกกี่วินาที (20 นาที)
+	Pages      = 2,                          -- จำนวนหน้ารายชื่อเซิร์ฟที่สแกน (หน้าละ 100 เซิร์ฟ)
+	ScriptURL  = "",                         -- ใส่ลิงก์สคริปต์ (loadstring) ถ้ารันจาก URL
+	ScriptFile = "autofarm_final.lua",       -- หรือชื่อไฟล์สคริปต์ในโฟลเดอร์ workspace ของ executor ("" = ไม่ใช้)
+	on=true, at=0, busy=false, startedAt=0, target=nil, queued=false, failed={},
+}
+local SAVE_FILE = "HoodSideAutoFarm_settings.json"
+local settings = { autoFarm=true, serverHop=true, tapMode=tapMode, buyDolly=true, boxMode=boxMode, bankTh=CFG.BankTh, jobHolds=CFG.JobHolds }
+do
+	local ok,data = pcall(function()
+		if isfile and readfile and isfile(SAVE_FILE) then return HttpService:JSONDecode(readfile(SAVE_FILE)) end
+	end)
+	if ok and type(data)=="table" then
+		for k,v in pairs(data) do if settings[k]~=nil and type(v)==type(settings[k]) then settings[k]=v end end
+	end
+end
+tapMode = settings.tapMode
+boxMode = math.clamp(math.floor(settings.boxMode),1,#CFG.CarryModes)
+for _,d in ipairs(CFG.Dollies) do d.on = settings.buyDolly end
+CFG.BankTh   = math.max(1,math.floor(settings.bankTh))
+CFG.JobHolds = math.max(1,math.floor(settings.jobHolds))
+HOP.on, HOP.at = settings.serverHop, tick()+HOP.Interval
+local autoPending = settings.autoFarm   -- true = รอเปิด Auto Farm อัตโนมัติหลังตัวละครโหลด
+local function saveSettings()
+	if not writefile then return end
+	local buy=false; for _,d in ipairs(CFG.Dollies) do if d.on then buy=true end end
+	pcall(writefile,SAVE_FILE,HttpService:JSONEncode({
+		autoFarm=(running or autoPending), serverHop=HOP.on, tapMode=tapMode, buyDolly=buy,
+		boxMode=boxMode, bankTh=CFG.BankTh, jobHolds=CFG.JobHolds }))
+end
 local TS=S"TweenService"
 local function mk(cls,props,corner)
 local o=Instance.new(cls); if cls:find("^Text") then o.Font,o.TextSize,o.TextColor3 = Enum.Font.GothamBold,12,C(235,235,238) end
 for k,v in pairs(props) do o[k]=v end; if corner then Instance.new("UICorner",o).CornerRadius=UDim.new(0,corner) end; return o
 end
-local pg = player.PlayerGui
+local pg = player:WaitForChild("PlayerGui")
 if pg:FindFirstChild("HoodSideAutoFarmUI") then pg.HoodSideAutoFarmUI:Destroy() end
 if pg:FindFirstChild("ISoGodToggle") then pg.ISoGodToggle:Destroy() end
-local frame=mk("Frame",{Size=UDim2.fromOffset(232,284),Position=UDim2.new(0.5,-116,0.25,0),BackgroundColor3=C(18,18,20),Active=true,Draggable=true,Parent=mk("ScreenGui",{Name="HoodSideAutoFarmUI",ResetOnSpawn=false,Parent=pg})},12)
+local frame=mk("Frame",{Size=UDim2.fromOffset(232,344),Position=UDim2.new(0.5,-116,0.25,0),BackgroundColor3=C(18,18,20),Active=true,Draggable=true,Parent=mk("ScreenGui",{Name="HoodSideAutoFarmUI",ResetOnSpawn=false,Parent=pg})},12)
 local topBar=mk("Frame",{Size=UDim2.new(1,0,0,30),BackgroundColor3=C(32,32,35),BorderSizePixel=0,Parent=frame},12)
 local lbl=mk("TextLabel",{Size=UDim2.new(1,-44,1,0),Position=UDim2.fromOffset(10,0),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,Text="IDLE",TextColor3=C(200,200,205),TextSize=11,Parent=topBar})
 local minBtn=mk("TextButton",{Size=UDim2.fromOffset(24,22),Position=UDim2.new(1,-29,0,4),BackgroundColor3=C(55,55,60),TextSize=15,Parent=topBar},6)
@@ -302,28 +336,30 @@ end
 local function numBox(y,text,key)
 	mk("TextLabel",{Size=UDim2.new(0.55,-14,0,34),Position=UDim2.fromOffset(10,y),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,Text=text,Parent=body})
 	local tb=mk("TextBox",{Size=UDim2.new(0.45,-10,0,34),Position=UDim2.new(0.55,0,0,y),BackgroundColor3=C(40,40,44),Text=tostring(CFG[key]),ClearTextOnFocus=false,Parent=body},8)
-	tb.FocusLost:Connect(function() local n=tonumber(tb.Text); if n and n>=1 then CFG[key]=math.floor(n) end; tb.Text=tostring(CFG[key]) end)
+	tb.FocusLost:Connect(function() local n=tonumber(tb.Text); if n and n>=1 then CFG[key]=math.floor(n) end; tb.Text=tostring(CFG[key]); saveSettings() end)
 end
 local function buyOn() for _,d in ipairs(CFG.Dollies) do if d.on then return true end end return false end
-toggle(48,"Auto Farm",function() return running end,function(v) setFarm(v) end)
-toggle(86,"แตะครั้งเดียว",function() return tapMode end,function(v) tapMode=v; applyHold() end)
+toggle(48,"Auto Farm",function() return running end,function(v) autoPending=false; setFarm(v); saveSettings() end)
+toggle(86,"แตะครั้งเดียว",function() return tapMode end,function(v) tapMode=v; applyHold(); saveSettings() end)
 toggle(124,"ซื้อรถเข็น",buyOn,function(v)
 	for _,d in ipairs(CFG.Dollies) do d.on=v end
-	dAt=0
+	dAt=0; saveSettings()
 	if running and not v and (state=="GO_ATM" or state=="GO_SHOP") then dollyTarget,tradeBusy=nil,false; goNext("GO_JOB",nil,0.1) end
 end)
 numBox(166,"ฝากเมื่อเงิน ≥","BankTh"); numBox(206,"รับงานหลังตาย (รอบ)","JobHolds")
+toggle(246,"ย้ายเซิร์ฟ 20 นาที",function() return HOP.on end,function(v) HOP.on=v; HOP.at=tick()+HOP.Interval; saveSettings() end)
+local hopLbl=mk("TextLabel",{Size=UDim2.new(1,-20,0,20),Position=UDim2.fromOffset(10,284),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,TextSize=11,TextColor3=C(150,150,158),Text="",Parent=body})
 local modeColors = {C(50,50,55),C(72,72,78),C(95,95,103)}
 local function syncUI()
 	local m=CFG.CarryModes[boxMode]
 	boxBtn.Text,boxBtn.BackgroundColor3 = "โหมด "..boxMode.." : "..m.name.." (x"..(m.count or "Lv")..")", modeColors[boxMode]
 	for _,f in ipairs(refreshers) do f() end
 	minBtn.Text,body.Visible = minimized and "+" or "−", not minimized
-	frame.Size = UDim2.fromOffset(232,minimized and 30 or 284)
+	frame.Size = UDim2.fromOffset(232,minimized and 30 or 344)
 end
 syncUI()
 minBtn.MouseButton1Click:Connect(function() minimized=not minimized; syncUI() end)
-boxBtn.MouseButton1Click:Connect(function() boxMode=boxMode % #CFG.CarryModes+1; syncUI(); if running and state=="GO_BOX2" and not advancing then goNext("GO_BOX2",nil,0) end end)
+boxBtn.MouseButton1Click:Connect(function() boxMode=boxMode % #CFG.CarryModes+1; saveSettings(); syncUI(); if running and state=="GO_BOX2" and not advancing then goNext("GO_BOX2",nil,0) end end)
 local tgui=mk("ScreenGui",{Name="ISoGodToggle",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=10,Parent=pg})
 local tgl=mk("TextButton",{Size=UDim2.fromOffset(104,30),AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,6),BackgroundColor3=C(18,18,20),Text="I SO GOD",TextSize=13,Parent=tgui},8)
 local tstroke=Instance.new("UIStroke"); tstroke.Thickness=1.5; tstroke.Color=C(70,200,110); tstroke.Parent=tgl
@@ -473,5 +509,80 @@ task.spawn(function()
 			if not deadSince then deadSince=tick(); onDeath() end
 			if tick()-deadSince>=1 and tick()-lastRespawnReq>=2 then lastRespawnReq=tick(); task.spawn(reqServer,{"respawn"}) end
 		end
+	end
+end)
+
+-- ===== Server Hop: ย้ายไปเซิร์ฟที่คนน้อยที่สุด =====
+local function httpGet(url)
+	local ok,res = pcall(function() return game:HttpGet(url) end)
+	if ok and type(res)=="string" and #res>0 then return res end
+	local req = (syn and syn.request) or request or http_request
+	if req then
+		local ok2,r = pcall(req,{Url=url,Method="GET"})
+		if ok2 and r and r.Body and #r.Body>0 then return r.Body end
+	end
+end
+local function pickServer()
+	local pool,minP,cursor = {},math.huge,nil
+	for _=1,HOP.Pages do
+		local url=("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100"):format(game.PlaceId)
+		if cursor then url..="&cursor="..cursor end
+		local body=httpGet(url); if not body then break end
+		local ok,data=pcall(function() return HttpService:JSONDecode(body) end)
+		if not ok or type(data)~="table" or type(data.data)~="table" then break end
+		for _,sv in ipairs(data.data) do
+			if sv.id~=game.JobId and not HOP.failed[sv.id] and sv.playing and sv.maxPlayers and sv.playing<sv.maxPlayers then
+				if sv.playing<minP then minP,pool=sv.playing,{sv} elseif sv.playing==minP then pool[#pool+1]=sv end
+			end
+		end
+		cursor=data.nextPageCursor; if not cursor then break end
+	end
+	if #pool==0 then return nil end
+	return pool[math.random(#pool)]
+end
+local function queueReload()
+	if HOP.queued or not queue_on_teleport then return end
+	local code
+	if HOP.ScriptURL~="" then code=('loadstring(game:HttpGet(%q))()'):format(HOP.ScriptURL)
+	elseif HOP.ScriptFile~="" and isfile and isfile(HOP.ScriptFile) then code=('loadstring(readfile(%q))()'):format(HOP.ScriptFile) end
+	if code then pcall(queue_on_teleport,code); HOP.queued=true
+	else warn("[AF] hop: ไม่มี ScriptURL/ScriptFile สคริปต์จะไม่รันต่อเองหลังย้ายเซิร์ฟ (ใช้ autoexec แทนได้)") end
+end
+local function hopNow()
+	if HOP.busy then return end; HOP.busy,HOP.startedAt = true,tick()
+	task.spawn(function()
+		local t0=tick(); while running and boxesHeld>0 and tick()-t0<25 do task.wait(0.5) end -- รอวางกล่องให้เสร็จก่อน
+		if not HOP.on then HOP.busy=false; return end
+		local sv=pickServer()
+		if not sv then warn("[AF] hop: หาเซิร์ฟไม่ได้ ลองใหม่ใน 30 วิ"); HOP.busy,HOP.at=false,tick()+30; return end
+		warn(("[AF] hop -> %s (%d/%d players)"):format(sv.id,sv.playing,sv.maxPlayers))
+		HOP.target=sv.id; queueReload()
+		local ok=pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId,sv.id,player) end)
+		if not ok then HOP.failed[sv.id]=true; HOP.busy,HOP.at=false,tick()+10 end
+	end)
+end
+TeleportService.TeleportInitFailed:Connect(function(plr)
+	if plr~=player then return end
+	if HOP.target then HOP.failed[HOP.target]=true end
+	HOP.busy,HOP.at = false,tick()+10
+end)
+task.spawn(function()
+	while task.wait(1) do
+		if HOP.busy and tick()-HOP.startedAt>60 then HOP.busy=false; HOP.at=tick()+10 end
+		if HOP.on and not HOP.busy and tick()>=HOP.at then hopNow() end
+		if HOP.busy then hopLbl.Text="กำลังย้ายเซิร์ฟ..."
+		elseif HOP.on then local r=math.max(0,math.floor(HOP.at-tick())); hopLbl.Text=("ย้ายเซิร์ฟในอีก %d:%02d"):format(r//60,r%60)
+		else hopLbl.Text="ย้ายเซิร์ฟ: ปิดอยู่" end
+	end
+end)
+
+-- ===== เปิด Auto Farm อัตโนมัติตอนสคริปต์รัน =====
+task.spawn(function()
+	if not autoPending then return end
+	while not getChar() do task.wait(0.5) end
+	task.wait(2)
+	if autoPending then
+		autoPending=false
+		if not running then setFarm(true); syncUI() end
 	end
 end)
