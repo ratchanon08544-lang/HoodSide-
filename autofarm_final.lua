@@ -3,7 +3,7 @@ local PFS,RunService,VIM,PPS,RS = S"PathfindingService",S"RunService",S"VirtualI
 local player,C,V3 = S"Players".LocalPlayer,Color3.fromRGB,Vector3.new
 local CFG = { WalkSpeed=24, ArriveDist=3.4, WpDist=4.2, DotSpacing=4.5, PathShowDelay=0.6, RespawnDelay=1.2, PinkColor=C(0,0,0),
 	Box2Cd=0.25, DropCd=0.25, DropMin=1.2, DropGone=0.35, DropDone=0.05, DropMax=6, DepAmt=200, BankTh=200, NoMoneyTimeout=60, AtmPos=V3(-318.6,12.6,-83.7),
-	Dollies={{name="Basic dolly",key="diablito",price=1500,counter=3,pos=V3(-319.7,12.9,-129.8),match={"basicdolly","diablito"},on=true}}, LvBoxes={{45,5},{30,4},{15,3},{5,2},{1,1}}, JobHolds=2,
+	Dollies={{name="Basic dolly",key="diablito",price=1500,counter=3,pos=V3(-319.7,12.9,-129.8),match={"basicdolly","diablito"},on=true}}, LvBoxes={{45,5},{30,4},{15,3},{5,2},{1,1}}, JobHolds=2, JobHoldsFirst=1,
 	JobPos=V3(60.5,12.3,-216.2), BankPos1=V3(65.9,12,-233.6), BankPos2=V3(58.8,12,-153.7), Box1Pos=V3(82.6,12.3,-212.9), Box2Pos=V3(98.8,12.4,-213.7),
 	CarryModes = {{name="มือถือกล่อง",pos="Box1Pos",count=1},{name="รถเข็นกล่อง",pos="Box1Pos"},{name="รถเข็นลัง",pos="Box2Pos"}},
 	DropSpots = {V3(107,12.3,-185),V3(100.1,12.3,-184.7),V3(120,12.3,-186),V3(114,12.3,-185),V3(93.2,12.3,-185.1),V3(62,12.3,-192),V3(79,12.3,-184),V3(86,12.3,-185)} }
@@ -13,6 +13,7 @@ local state,targetPos,waypoints,wpIdx,dropIdx = "IDLE",nil,{},2,1
 local stuckT,lastPos,lastPress,boxPressCount,lastScan,lastDropPos,moveAt,pathToken = 0,nil,0,0,0,nil,0,0
 local arrivedDrop,dropDoneAt,goneSince,dropSawPrompt,dropFromShelf = nil,nil,nil,nil,false,false
 local boxesHeld,peakSeen,extraTries,jobTries,jobRetry = 0,0,0,0,0
+local firstRun,jobNeed = true,2
 local wantBank,bankAuto,bankBusy,bankCooldown,money,lastMoney,moneyAt,jobCache,jobAt = false,false,false,0,0,0,tick(),false,0
 local doors,prompts,origHold = {},{},{}
 local bought,detectWorks,tradeBusy,buyTries,dollyTarget,ownSrc,dAt,dNeed = {},{},false,0,nil,"",0,nil
@@ -42,7 +43,7 @@ local function overhead()
 	local c=player.Character; if not c then return false end
 	local function scan(root)
 		for _,d in ipairs(root:GetDescendants()) do
-			if d:IsA("TextLabel") then
+			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
 				local t=clean(d.Text)
 				if t:find("stocker",1,true) or t:find("stacker",1,true) then return true,tonumber(t:match("lv%.?%s*(%d+)")) end
 			end
@@ -122,10 +123,21 @@ local function press(pr,hold)
 	task.delay(hold and hold+0.25 or 0.08,function() if pr then pcall(function() pr:InputHoldEnd() end) end; VIM:SendKeyEvent(false,kc,false,game) end)
 end
 local function pressE(pr,cd) if tick()-lastPress<cd then return false end; lastPress=tick(); press(pr); return true end
+local fpp=fireproximityprompt
 local function holdPrompt(pr)
 	if holdBusy then return end; holdBusy=true
 	local hd=(origHold[pr] or 0)>0 and origHold[pr] or 0.5
-	press(pr,hd); task.delay(hd+0.25,function() holdBusy=false end)
+	local useFire = fpp and (jobRetry%2==0)
+	task.spawn(function()
+		if useFire then
+			pcall(fpp,pr)
+		else
+			pcall(function() pr:InputHoldBegin() end)
+			task.wait(hd+0.15)
+			pcall(function() pr:InputHoldEnd() end)
+		end
+		task.wait(0.3); holdBusy=false
+	end)
 end
 local function findShelf(pPos,allowNear)
 	local best,bestD
@@ -245,7 +257,8 @@ local function needDolly()
 	end
 end
 local function setFarm(on)
-	running=on; applyHold(); forceJob=false; jobRetry=0
+	running=on; applyHold(); forceJob=false; jobRetry=0; jobNeed=CFG.JobHolds
+	if on and firstRun then firstRun,forceJob,jobNeed=false,true,CFG.JobHoldsFirst end
 	if on then
 		for _,p in ipairs(doors) do applyDoorPass(p) end
 		resetCarry(); dropIdx,moneyAt = 1,tick()
@@ -299,7 +312,7 @@ toggle(124,"ซื้อรถเข็น",buyOn,function(v)
 	dAt=0
 	if running and not v and (state=="GO_ATM" or state=="GO_SHOP") then dollyTarget,tradeBusy=nil,false; goNext("GO_JOB",nil,0.1) end
 end)
-numBox(166,"ฝากเมื่อเงิน ≥","BankTh"); numBox(206,"กดรับงาน (รอบ)","JobHolds")
+numBox(166,"ฝากเมื่อเงิน ≥","BankTh"); numBox(206,"รับงานหลังตาย (รอบ)","JobHolds")
 local modeColors = {C(50,50,55),C(72,72,78),C(95,95,103)}
 local function syncUI()
 	local m=CFG.CarryModes[boxMode]
@@ -419,11 +432,11 @@ RunService.Heartbeat:Connect(function(dt)
 			goNext(boxesHeld>0 and "GO_DROP" or "GO_BOX2",nil,0)
 		end
 	elseif state=="GO_JOB" then
-		if jobTries>=CFG.JobHolds and not holdBusy then
-			if hasJob(true) or jobRetry>=3 then forceJob,jobTries,jobRetry=false,0,0; goNext("GO_BOX2",nil,0.2)
-			elseif tick()-lastPress>=1.5 then jobTries,jobRetry=0,jobRetry+1 end
+		if jobTries>=jobNeed and not holdBusy then
+			if hasJob() or jobRetry>=5 then forceJob,jobTries,jobRetry=false,0,0; goNext("GO_BOX2",nil,0.2)
+			elseif tick()-lastPress>=2.5 then jobTries,jobRetry=0,jobRetry+1 end
 		elseif hasJob() and not forceJob then jobTries=0; goNext("GO_BOX2",nil,0.2)
-		elseif jobTries<CFG.JobHolds and (tick()-lastPress)>=0.6 then lastPress=tick()
+		elseif jobTries<jobNeed and (tick()-lastPress)>=0.6 then lastPress=tick()
 			local pr=findPrompt(cur,targetPos,28)
 			if pr and not holdBusy then jobTries+=1; holdPrompt(pr) end
 		end
