@@ -128,18 +128,66 @@ local function holdPrompt(pr)
 	local hd=(origHold[pr] or 0)>0 and origHold[pr] or 0.5
 	press(pr,hd); task.delay(hd+0.25,function() holdBusy=false end)
 end
-local function findShelf(pPos,allowNear)
+local dropPrompt
+local dropKeys={"place","put","drop","stock","shelf","deposit","unload","วาง","ใส่","ชั้น"}
+local function labelActive(d)
+	local p=d
+	while p and p~=game do
+		if p:IsA("GuiObject") and not p.Visible then return false end
+		if p:IsA("LayerCollector") and not p.Enabled then return false end
+		p=p.Parent
+	end
+	return d.TextTransparency<0.95
+end
+local function dropText(pr)
+	local t=((pr.ActionText or "").." "..(pr.ObjectText or "")):lower()
+	for _,k in ipairs(dropKeys) do if t:find(k,1,true) then return true end end
+	return false
+end
+-- หา ProximityPrompt ของชั้นที่เกมทำเครื่องหมายไว้ (จุดวางจริง ไม่ใช่แค่ป้ายลอย)
+local function snapPrompt(root,pos)
+	local best,bd
+	local function consider(pr)
+		if pr.Enabled and pr.Parent and pr:IsDescendantOf(workspace) and not isJobPrompt(pr) then
+			local pp=instPos(pr.Parent)
+			if pp then local d=(pp-pos).Magnitude; if d<=16 and d<(bd or math.huge) then best,bd=pr,d end end
+		end
+	end
+	local m=root and (root:IsA("Model") and root or root:FindFirstAncestorOfClass("Model"))
+	for _=1,3 do
+		if not m then break end
+		for _,pr in ipairs(prompts) do if pr:IsDescendantOf(m) then consider(pr) end end
+		if best then return best end
+		m=m.Parent and m.Parent:FindFirstAncestorOfClass("Model")
+	end
+	for _,pr in ipairs(prompts) do if dropText(pr) then consider(pr) end end
+	return best
+end
+local function findDropPrompt(pPos,tPos)
 	local best,bestD
+	for _,pr in ipairs(prompts) do
+		local pp=pr.Parent and pr.Enabled and pr:IsDescendantOf(workspace) and instPos(pr.Parent)
+		if pp and (pp-pPos).Magnitude<=math.max(pr.MaxActivationDistance+8,20) then
+			local dt=(pp-tPos).Magnitude
+			if dt<=math.max(pr.MaxActivationDistance+14,30) and dt<(bestD or math.huge) then best,bestD=pr,dt end
+		end
+	end
+	return best
+end
+local function findShelf(pPos,allowNear)
+	local best,bestD,bestPr
 	for _,r in ipairs({player.PlayerGui,workspace}) do for _,d in ipairs(r:GetDescendants()) do
-		if d:IsA("TextLabel") and (d.Text:lower():find("shelf") or d.Text:find("ชั้นวางของ")) then
-			local bg=d:FindFirstAncestorOfClass("BillboardGui"); local pos=bg and (instPos(bg.Adornee) or instPos(bg.Parent))
+		if d:IsA("TextLabel") and (d.Text:lower():find("shelf") or d.Text:find("ชั้นวางของ")) and labelActive(d) then
+			local bg=d:FindFirstAncestorOfClass("BillboardGui"); local root=bg and (bg.Adornee or bg.Parent); local pos=root and instPos(root)
 			if pos and (pos-CFG.Box1Pos).Magnitude>12 and (pos-CFG.Box2Pos).Magnitude>12 and (pos-CFG.JobPos).Magnitude>12 then
-				local dd=(pos-pPos).Magnitude
-				if not (lastDropPos and flat(pos,lastDropPos)<5) and (allowNear or dd>3) and dd<(bestD or math.huge) then best,bestD=pos,dd end
+				local pr=snapPrompt(root,pos)
+				local tpos=(pr and instPos(pr.Parent)) or pos
+				local dd=(tpos-pPos).Magnitude
+				if not (lastDropPos and flat(tpos,lastDropPos)<6) and (allowNear or dd>3) and dd<(bestD or math.huge) then best,bestD,bestPr=tpos,dd,pr end
 			end
 		end
 	end end
-	return best and V3(best.X,pPos.Y,best.Z)
+	return best and V3(best.X,pPos.Y,best.Z), bestPr
 end
 local function drawDots(sPos,wps)
 	trail:ClearAllChildren(); local prev,acc=sPos,0
@@ -213,14 +261,16 @@ local function goNext(nextState,customPos,delaySec)
 	task.delay(delaySec or 0.3, function()
 		advancing=false; if not running then return end; state=nextState; local _,hrp=getChar()
 		if nextState=="GO_DROP" then
-			local found = hrp and findShelf(hrp.Position); local spot = customPos or found or CFG.DropSpots[dropIdx] or CFG.DropSpots[1]
-			calcPath(spot); dropFromShelf = (found~=nil) and (spot==found)
+			local found,fpr; if hrp then found,fpr=findShelf(hrp.Position) end
+			local spot = customPos or found or CFG.DropSpots[dropIdx] or CFG.DropSpots[1]
+			dropFromShelf = (found~=nil) and (spot==found); dropPrompt = dropFromShelf and fpr or nil
+			calcPath(spot)
 		else calcPath(nextState=="GO_BOX2" and boxPos() or nextState=="GO_SHOP" and dollyTarget and dollyTarget.pos or P[nextState]) end
 	end)
 end
 local function resetCarry()
 	boxesHeld,peakSeen,extraTries,lastDropPos,boxPressCount,jobTries = 0,0,0,nil,0,0
-	arrivedDrop,dropDoneAt,goneSince,dropSawPrompt,dropFromShelf = nil,nil,nil,false,false
+	arrivedDrop,dropDoneAt,goneSince,dropSawPrompt,dropFromShelf,dropPrompt = nil,nil,nil,false,false,nil
 	wantBank,bankAuto,bankBusy,tradeBusy = false,false,false,false
 	advancing,pathing,backing = false,false,false; pathToken+=1
 end
@@ -409,9 +459,10 @@ RunService.Heartbeat:Connect(function(dt)
 	hum.WalkSpeed = CFG.WalkSpeed
 	if backing then return end
 	if pathing or tick()<moveAt then hum:MoveTo(cur); return end
-	if state=="GO_DROP" and not dropDoneAt and not advancing and dist>CFG.ArriveDist and (tick()-lastScan)>=0.5 then
-		lastScan=tick(); local found=findShelf(cur,true)
-		if found and (not dropFromShelf or flat(found,targetPos)>4) then dropFromShelf=true; calcPath(found); return end
+	if state=="GO_DROP" and not dropDoneAt and not advancing and (dist>CFG.ArriveDist or not dropFromShelf) and (tick()-lastScan)>=0.5 then
+		lastScan=tick(); local found,fpr=findShelf(cur,true)
+		if found and (not dropFromShelf or flat(found,targetPos)>4) then dropFromShelf,dropPrompt,arrivedDrop=true,fpr,nil; calcPath(found); return
+		elseif found then dropPrompt=fpr end
 	end
 	stuckT+=dt
 	if stuckT>=1.6 then stuckT=0
@@ -434,14 +485,16 @@ RunService.Heartbeat:Connect(function(dt)
 	elseif state=="GO_DROP" then
 		arrivedDrop = arrivedDrop or tick()
 		if not dropDoneAt then
-			local pr=findPrompt(cur,targetPos,30)
+			local pr
+			if dropPrompt then pr=(dropPrompt.Parent and dropPrompt.Enabled and dropPrompt:IsDescendantOf(workspace)) and dropPrompt or nil
+			else pr=findDropPrompt(cur,targetPos) end
 			if pr then dropSawPrompt=true; pressE(pr,CFG.DropCd) elseif not dropSawPrompt then pressE(nil,CFG.DropCd) end
 			if dropSawPrompt and not pr then goneSince = goneSince or tick() else goneSince=nil end
 			local stayed,n = tick()-arrivedDrop, countCarried(); if n>peakSeen then peakSeen=n end
 			local promptGone = goneSince and (tick()-goneSince)>=CFG.DropGone
 			if (peakSeen>0 and n<peakSeen) or (stayed>=CFG.DropMin and promptGone) or stayed>=CFG.DropMax then dropDoneAt,lastDropPos=tick(),targetPos
 			elseif not dropFromShelf and not dropSawPrompt and not advancing and stayed>=2 then
-				dropIdx = dropIdx % #CFG.DropSpots + 1; goNext("GO_DROP", findShelf(cur) or CFG.DropSpots[dropIdx], 0.3); return
+				dropIdx = dropIdx % #CFG.DropSpots + 1; goNext("GO_DROP",nil,0.3); return
 			end
 		end
 		if dropDoneAt and not advancing and (tick()-dropDoneAt)>=CFG.DropDone then
